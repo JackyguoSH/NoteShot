@@ -3,10 +3,11 @@
 <link rel="stylesheet" href="katex.min.css">
 <style>
 *{box-sizing:border-box}
-html,body{height:100%;overflow:hidden}
-body{margin:0}body:before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(circle,#34405821 .8px,transparent 1px) 0 0/20px 20px,#edf0f5df}body{color:#202b31;font:17px/1.72 -apple-system,"PingFang SC",sans-serif}
-#start{display:flex;align-items:center;justify-content:center;height:100vh;padding-bottom:26px;text-align:center;color:#655247;font-size:14px}
-kbd{display:inline-block;padding:0 7px;background:white;border-radius:5px;box-shadow:0 2px #c3cecb;font:600 14px/24px system-ui}
+/* Only the paper is painted here. AppKit supplies the window material. */
+html,body{height:100%;overflow:hidden;background:transparent}
+body{margin:0;color:#202b31;font:17px/1.72 -apple-system,"PingFang SC",sans-serif}
+#start{display:flex;align-items:center;justify-content:center;height:100vh;padding-bottom:26px;text-align:center;color-scheme:light dark;color:color-mix(in srgb,CanvasText 76%,transparent);font-size:14px}
+kbd{display:inline-block;padding:0 7px;background:#ffffffc9;border-radius:5px;box-shadow:0 2px #0002;font:600 14px/24px system-ui}
 main{display:none;width:720px;margin:48px auto 146px;padding:34px 40px;background:white;box-shadow:0 3px 14px #192e3212;overflow-wrap:anywhere}
 main>:first-child{margin-top:0}main>:last-child{margin-bottom:0}
 h1,h2,h3,h4,h5,h6{line-height:1.38;margin:1.25em 0 .5em;break-after:avoid;color:#14292b}
@@ -22,16 +23,17 @@ pre code{background:none;color:#223951;padding:0}
 table{width:100%;border-collapse:collapse;font-size:.92em}td,th{padding:9px 7px;border-bottom:1px solid #dde2e5;text-align:left;vertical-align:top}th{border-color:#bfc9cc}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}tbody tr:last-child td{border-bottom:0}
 .katex{font-size:1.09em}.katex-display{margin:.85em 0}
 @media(prefers-color-scheme:dark){
-body:before{background:radial-gradient(circle,#ced8ef1c .8px,transparent 1px) 0 0/20px 20px,#202329e8}
-#start strong{color:white}#start,#start small{color:#dfd1c7}kbd{background:#473e38;box-shadow:0 2px #132225}
+kbd{background:#ffffff20;box-shadow:0 2px #0003}
 }
 @media(max-height:490px){#start img{width:74px;height:74px}#start small{display:none}}
 
 .edge{position:absolute;top:0;bottom:0;width:24px;cursor:ew-resize;touch-action:none;user-select:none;z-index:3}
 .moving{user-select:none;cursor:ew-resize}
 .moving main{pointer-events:none}
-.sheet>main{border-radius:9px;box-shadow:0 2px 5px #10182817,0 14px 40px #10182823}
-.sheet{isolation:isolate}
+/* Keep unscaled layout bounds out of the scroller. Edge hit areas stay outside the clip. */
+.sheet{position:relative;isolation:isolate;height:var(--sheet-height);margin:max(64px,calc((100vh - var(--sheet-height)) / 2)) auto 64px}
+.paper-clip{position:absolute;inset:0;overflow:clip;border-radius:9px;box-shadow:0 2px 5px #10182812,0 12px 32px #10182820}
+.paper-clip>main{box-shadow:none}
 .edge{display:flex;align-items:flex-start}
 
 main.dark{background:#000;color:#f1f2f4}
@@ -43,7 +45,7 @@ main.dark{background:#000;color:#f1f2f4}
 .dark pre code{background:none;color:#dbe8f7}
 .dark :is(td,th,hr){border-color:#454c54}
 main.clear,.clear :is(blockquote,code,pre,th){background:transparent}
-.sheet>main.clear{background:conic-gradient(#eee 25%,white 0 50%,#eee 0 75%,white 0) 0 0/20px 20px}
+.paper-clip:has(>main.clear){background:conic-gradient(#f0f1f3 25%,white 0 50%,#f0f1f3 0 75%,white 0) 0 0/14px 14px}
 #start img{margin-bottom:8px}
 #start kbd{margin-left:5px;font-size:12px}
 </style><link rel="stylesheet" href="themes.css">
@@ -128,9 +130,10 @@ root.style.overflowX='hidden'
 const page=document.createElement('div')
 const viewport=document.createElement('div')
 viewport.style.cssText='position:fixed;inset:0;overflow-y:auto;overflow-x:hidden;display:none'
-paper.before(viewport);viewport.append(page);page.append(paper)
-page.className='sheet' 
-page.style.cssText='position:relative;margin:62px auto 120px'
+const clip=document.createElement('div')
+clip.className='paper-clip'
+page.className='sheet'
+paper.before(viewport);viewport.append(page);page.append(clip);clip.append(paper)
 const output=document.createElement('main')
 document.body.append(output)
 output.style.cssText='position:absolute;left:2000px;top:0;margin:0;pointer-events:none;box-shadow:0 0 0 4px white'
@@ -152,13 +155,20 @@ function reportFrame(){
  window.webkit.messageHandlers.paperFrame.postMessage([r.left,r.top,r.width,r.height])
 }
 viewport.addEventListener('scroll',reportFrame,{passive:true})
-function resize(w){
+function resize(w,refit=false){
+ // The clip still has its previous height, even when the contents have reflowed.
+ // Keep the same reading progress while resizing, including the very last line.
+ const range=viewport.scrollHeight-viewport.clientHeight
+ const progress=!active && range>0 ? Math.min(1,viewport.scrollTop/range) : 0
+ const changed=w!==current
  current=w
  const vw=visible(w),factor=vw/w
  page.style.width=vw+'px'
  paper.style.width=w+'px'
  paper.style.transform='scale('+factor+')'
- page.style.height=Math.ceil(paper.offsetHeight*factor)+'px'
+ if(active&&(refit||changed))measureInput()
+ page.style.setProperty('--sheet-height',paper.getBoundingClientRect().height+'px')
+ if(progress>0)viewport.scrollTop=progress*(viewport.scrollHeight-viewport.clientHeight)
  reportFrame()
 }
 new ResizeObserver(()=>{if(current)resize(current)}).observe(paper)
@@ -210,20 +220,32 @@ for(let side of [-1,1]){
   if(drag){window.webkit.messageHandlers.edge.postMessage([current,true]);drag=null;page.classList.remove('moving')}
  }
 }
-async function layout(src,width,size,mode,theme,edited){
- output.dataset.theme=paper.dataset.theme=String(theme)
- output.className=paper.className=['','dark','clear'][mode]
- output.style.boxShadow=mode===2?'none':'0 0 0 4px '+(mode===1?'black':'white')
- viewport.style.display='block';if(!edited&&previous!==src)viewport.scrollTo(0,0)
- previous=src
+function resetPreview(){
+ current=0;previous='';draft=''
+ viewport.style.display='none'
+ paper.replaceChildren();output.replaceChildren()
+ document.getElementById('start').style.display='flex'
+}
+function stylePreview(width,size,mode,theme){
  document.getElementById('start').style.display='none'
+ viewport.style.display='block'
+ paper.dataset.theme=String(theme)
+ paper.className=['','dark','clear'][mode]
  paper.style.cssText='display:block;margin:0;transform-origin:top left;font-size:'+size+'px'
+ resize(width,true)
+}
+async function layout(src,width,size,mode,theme,edited){
+ output.dataset.theme=String(theme)
+ output.className=['','dark','clear'][mode]
+ output.style.boxShadow=mode===2?'none':'0 0 0 4px '+(mode===1?'black':'white')
+ if(!edited&&previous!==src)viewport.scrollTo(0,0)
+ previous=src
  const offset=Math.max(innerWidth+100,2000);output.style.left=offset+'px';output.style.display='block';output.style.width=width+'px';output.style.fontSize=size+'px'
  if(!active)draft=src.replace(/\r\n?/g,"\n")
  output.innerHTML=renderBlocks(src.replace(/\r\n?/g,"\n"))
  alignTables(output)
  if(!active)paper.innerHTML=output.innerHTML
- resize(width)
+ stylePreview(width,size,mode,theme)
  void output.offsetHeight
  await document.fonts.ready
  for(let e of output.querySelectorAll('.katex-html,table')){
@@ -232,7 +254,8 @@ async function layout(src,width,size,mode,theme,edited){
  let actual=Math.max(e.scrollWidth,e.getBoundingClientRect().width)
  if(actual>limit&&limit>10)e.style.zoom=limit/actual
  }
- if(!active)paper.innerHTML=output.innerHTML;resize(width)
+ if(!active)paper.innerHTML=output.innerHTML
+ resize(width,true)
  void output.offsetHeight
  return [offset,0,width,output.offsetHeight]
 }

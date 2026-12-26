@@ -18,4 +18,3 @@ main[data-theme="1"] pre{border:1px solid var(--line)}
 main[data-theme="1"] pre code{color:var(--ink)}
 .sheet [data-from]{cursor:text}
 .inline-source{display:block;box-sizing:border-box;resize:none;overflow:hidden;outline:none;border:0;border-radius:4px;color:inherit;background:transparent;caret-color:#cc6239;padding:0;margin:0;width:100%;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:-3px 0 #c66944;scroll-margin:64px 0 120px}
-.sheet main:has(.inline-source){padding-bottom:42px}

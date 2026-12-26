@@ -15,25 +15,23 @@ function renderBlocks(src){
  }
  return html
 }
-function fitInput(){
- if(!active)return
+function measureInput(){
  const box=active.box
  box.style.height='0px'
- box.style.height=Math.max(box.scrollHeight+2,30)+'px'
- resize(current)
+ box.style.height=Math.max(box.scrollHeight,Math.ceil(parseFloat(getComputedStyle(box).lineHeight)))+'px'
 }
 function flushInput(){
  if(!active)return
  const {box,before,after}=active
  let value=before+box.value+after
  if(value!==draft){draft=value;sendEdit('change',draft)}
- fitInput()
+ resize(current,true)
 }
 function repaint(){
  paper.innerHTML=renderBlocks(draft)
  alignTables(paper)
  if(draft===previous && output.children.length)paper.innerHTML=output.innerHTML
- resize(current)
+ resize(current,true)
 }
 function finishBlock(exit=true){
  if(!active)return
@@ -52,13 +50,16 @@ function openBlock(el,offset,focus=true){
  active={box,originalLength:draft.length,before:draft.slice(0,start),after:draft.slice(end)}
  if(el){
   const style=getComputedStyle(el)
-  for(const key of ['fontSize','lineHeight','fontWeight','fontFamily','marginTop','marginBottom'])box.style[key]=style[key]
+  const base=getComputedStyle(paper)
+  box.style.fontSize=parseFloat(style.fontSize)/parseFloat(base.fontSize)+'em'
+  if(style.lineHeight!==base.lineHeight)box.style.lineHeight=parseFloat(style.lineHeight)/parseFloat(style.fontSize)
+  for(const key of ['fontWeight','marginTop','marginBottom'])box.style[key]=style[key]
   if(el.matches('pre,table,.katex-display'))box.style.fontFamily='Menlo,monospace'
   el.replaceWith(box)
  }else paper.replaceChildren(box)
  box.oncompositionstart=()=>{composing=true}
  box.oncompositionend=()=>{composing=false;flushInput()}
- box.oninput=e=>{if(!composing&&!e.isComposing)flushInput();else fitInput()}
+ box.oninput=e=>{if(!composing&&!e.isComposing)flushInput();else resize(current,true)}
  box.onkeydown=e=>{
   if(composing||e.isComposing)return
   if(e.key==='Escape'||(e.metaKey&&e.key==='Enter')){e.preventDefault();finishBlock();return}
@@ -66,13 +67,15 @@ function openBlock(el,offset,focus=true){
   const prev=box.selectionStart===0&&['ArrowLeft','ArrowUp'].includes(e.key)
   const next=box.selectionEnd===box.value.length&&['ArrowRight','ArrowDown'].includes(e.key)
   if(!prev&&!next)return
+  // Let WebKit keep the selection and undo stack at document boundaries.
+  if((prev&&!active.before.trim())||(next&&!active.after.trim()))return
   const pos=active.before.length
   e.preventDefault();finishBlock(false)
   const all=[...paper.querySelectorAll(':scope > [data-from]')]
   const target=prev?all.filter(t=>+t.dataset.from<pos).at(-1):all.find(t=>+t.dataset.from>pos)
   openBlock(target||all.find(t=>+t.dataset.from===pos),target?(prev?Infinity:0):(prev?0:Infinity))
  }
- fitInput()
+ resize(current,true)
  if(focus)box.focus({preventScroll:true})
  if(box.getBoundingClientRect().top>innerHeight-110)box.scrollIntoView({block:'center'})
  const caret=Math.min(offset??box.value.length,box.value.length)
@@ -82,11 +85,7 @@ function openBlock(el,offset,focus=true){
 function beginInline(width,size,mode,theme){
  if(active){active.box.focus();return}
  if(!current||!draft.trim()){
-  document.getElementById('start').style.display='none'
-  viewport.style.display='block'
-  paper.style.cssText='display:block;margin:0;transform-origin:top left;font-size:'+size+'px'
-  paper.className=['','dark','clear'][mode];paper.dataset.theme=theme
-  resize(width)
+  stylePreview(width,size,mode,theme)
  }
  const nodes=[...paper.querySelectorAll(':scope > [data-from]')]
  openBlock(nodes.find(n=>n.getBoundingClientRect().bottom>50)||nodes[0],0)

@@ -414,17 +414,19 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
 
   let grips = [NoticeGlass(), NoticeGlass()]
   func placeGrips() {
+    // The reported paper rect has a top-left origin. Convert to AppKit only at the end.
     let rect = win.paperFrame
     let h = web.bounds.height
     let top = max(56, rect.minY)
-    let bottom = min(h - 80, rect.maxY)
-    for (idx, g) in grips.enumerated() {
-      g.isHidden = rect.isEmpty || bottom - top < 26
-      guard !g.isHidden else { continue }
-      let length = min(42, bottom - top - 4)
-      let y = max(top + length / 2, min(h * 0.46, bottom - length / 2))
+    let bottom = min(h - 60, rect.maxY)
+    let span = bottom - top
+    let length = min(42, max(16, (span * 0.38).rounded()), max(12, span - 6))
+    let center = h - (top + bottom) / 2
+    for (idx, grip) in grips.enumerated() {
+      grip.isHidden = rect.isEmpty || span < 14
+      guard !grip.isHidden else { continue }
       let x = idx == 0 ? rect.minX : rect.maxX
-      g.frame = NSRect(x: x - 6, y: h - y - length / 2, width: 12, height: length)
+      grip.frame = NSRect(x: x - 6, y: center - length / 2, width: 12, height: length)
     }
   }
   var width = 720
@@ -680,10 +682,14 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     win.isOpaque = false
     win.backgroundColor = .clear
     let backdrop = NSVisualEffectView()
-    backdrop.material = .underWindowBackground
+    backdrop.material = .sidebar
     backdrop.blendingMode = .behindWindow
-    backdrop.state = .active
+    backdrop.state = .followsWindowActiveState
     web.underPageBackgroundColor = .clear
+    // WebKit paints its own canvas behind transparent HTML on macOS.
+    if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+      web.setValue(false, forKey: "drawsBackground")
+    }
     for v in [backdrop, web, glass] {
       v.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(v)
@@ -702,7 +708,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
         line.centerXAnchor.constraint(equalTo: base.centerXAnchor),
         line.centerYAnchor.constraint(equalTo: base.centerYAnchor),
         line.widthAnchor.constraint(equalToConstant: 2),
-        line.heightAnchor.constraint(equalToConstant: 18),
+        line.heightAnchor.constraint(equalTo: base.heightAnchor, multiplier: 0.43),
       ])
       g.contentView = base
       view.addSubview(g, positioned: .below, relativeTo: glass)
@@ -838,7 +844,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     UserDefaults.standard.set(theme.selectedSegment, forKey: "noteTheme")
     UserDefaults.standard.set(background.selectedSegment, forKey: "imageBackground")
     UserDefaults.standard.set(size.indexOfSelectedItem, forKey: "option1")
-    if !source.isEmpty { render() }
+    if editing || !source.isEmpty { render() }
   }
   @objc func copyText() {
     if !source.isEmpty {
@@ -863,11 +869,14 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     hideNotice()
     guard loaded else { return }
     if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      if editing { return }
+      if editing {
+        web.evaluateJavaScript("stylePreview(\(width),\([15,17,20][size.indexOfSelectedItem]),\(background.selectedSegment),\(theme.selectedSegment))")
+        return
+      }
       win.paperFrame = .zero
       placeGrips()
       web.evaluateJavaScript(
-        "viewport.style.display='none';document.getElementById('start').style.display='flex';previous='';current=0"
+        "resetPreview()"
       )
       return
     }
