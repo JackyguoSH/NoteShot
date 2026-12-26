@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-app="${DEST:-outputs}/笔记长图.app"
+app="${DEST:-outputs}/NoteShot.app"
 a="$app/Contents"
 mkdir -p work/cache "$a/MacOS" "$a/Resources"
 cp -R assets/. "$a/Resources/"

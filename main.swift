@@ -50,6 +50,88 @@ final class NoteWindow: NSWindow {
     super.sendEvent(event)
   }
 }
+// The label keeps its native menu behavior. Forward presses in the surrounding
+// glass to the same pop-up, including the padding above and below the label.
+final class FontSizeGlass: NSGlassEffectView {
+  weak var popup: NSPopUpButton?
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard !isHidden, alphaValue > 0, let popup, popup.isEnabled else { return nil }
+    let local = convert(point, from: superview)
+    let radius = bounds.height / 2
+    guard NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).contains(local) else {
+      return nil
+    }
+    if let hit = super.hitTest(point), hit === popup || hit.isDescendant(of: popup) { return hit }
+    return self
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override func mouseDown(with event: NSEvent) { popup?.performClick(self) }
+}
+
+// Keep the SVGs as template artwork so AppKit handles appearance and selection.
+private enum ThemeLabels {
+  static let names = ["ChatGPT", "Claude"]
+
+  static func make(compact: Bool, iconsOnly: Bool) -> [NSImage]? {
+    func svg(_ name: String) -> NSImage? {
+      guard let url = Bundle.main.url(forResource: name, withExtension: "svg") else { return nil }
+      return NSImage(contentsOf: url)
+    }
+    guard let gpt = svg("openai"), let claude = svg("claude"), let wordmark = svg("claude-text")
+    else { return nil }
+    let side: CGFloat = iconsOnly ? 17 : (compact ? 15 : 17)
+    let gap: CGFloat = compact ? 4 : 5
+    let font = NSFont.systemFont(ofSize: compact ? 12 : 13, weight: .semibold)
+    let title = NSAttributedString(
+      string: names[0], attributes: [.font: font, .foregroundColor: NSColor.black])
+    let wordHeight: CGFloat = compact ? 11.5 : 12.5
+    let wordWidth = wordHeight * 97 / 24
+    return [gpt, claude].enumerated().map { index, symbol in
+      let textWidth = index == 0 ? title.size().width : wordWidth
+      let size = NSSize(width: iconsOnly ? side : ceil(side + gap + textWidth), height: side)
+      let image = NSImage(size: size, flipped: false) { _ in
+        symbol.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        if !iconsOnly {
+          let x = side + gap
+          if index == 0 {
+            title.draw(at: NSPoint(x: x, y: ceil((side - title.size().height) / 2)))
+          } else {
+            wordmark.draw(
+              in: NSRect(
+                x: x, y: (side - wordHeight) / 2 - 0.5, width: wordWidth, height: wordHeight))
+          }
+        }
+        return true
+      }
+      image.isTemplate = true
+      image.accessibilityDescription = names[index]
+      return image
+    }
+  }
+}
+
+// AppKit paints a track even with no selection. Reuse that exact material
+// behind the two single actions without changing their events or accessibility.
+private final class ActionTrack: NSSegmentedControl {
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  static func install(in panel: NSView) -> ActionTrack {
+    let track = ActionTrack(labels: [" "], trackingMode: .momentary, target: nil, action: nil)
+    track.borderShape = .capsule
+    track.segmentDistribution = .fillEqually
+    if #available(macOS 27, *) { track.role = .tabs }
+    track.setAccessibilityElement(false)
+    track.setAccessibilityChildren([])
+    track.refusesFirstResponder = true
+    track.frame = panel.bounds
+    track.autoresizingMask = [.width, .height]
+    panel.addSubview(track, positioned: .below, relativeTo: nil)
+    return track
+  }
+}
+
 final class NoticeGlass: NSGlassEffectView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -77,10 +159,6 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     let glass = NSGlassEffectView()
     glass.cornerRadius = 18
     glass.contentView = button
-    for v in [glass, button] {
-      v.widthAnchor.constraint(equalToConstant: 36).isActive = true
-      v.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    }
     if #available(macOS 27.0, *) { glass.effectIsInteractive = true }
     return glass
   }
@@ -114,6 +192,10 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     let holder = NSView(frame: NSRect(x: 0, y: 0, width: 44, height: 52))
     editButton.translatesAutoresizingMaskIntoConstraints = false
     let circle = roundControl(editButton)
+    for v in [circle, editButton] {
+      v.widthAnchor.constraint(equalToConstant: 36).isActive = true
+      v.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    }
     circle.translatesAutoresizingMaskIntoConstraints = false
     holder.addSubview(circle)
     NSLayoutConstraint.activate([
@@ -138,7 +220,7 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       return
     }
     web.evaluateJavaScript(
-      "beginInline(\(width),\([15,17,20][size.indexOfSelectedItem]),\(background.indexOfSelectedItem),\(theme.indexOfSelectedItem))"
+      "beginInline(\(width),\([15,17,20][size.indexOfSelectedItem]),\(background.selectedSegment),\(theme.selectedSegment))"
     )
   }
   func handleEdit(_ kind: String, _ text: String) {
@@ -180,7 +262,8 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     }
   }
 
-  let theme = NSPopUpButton()
+  let theme = NSSegmentedControl(
+    labels: ["ChatGPT", "Claude"], trackingMode: .selectOne, target: nil, action: nil)
   let air = NSButton()
   var service: NSSharingService?
   var sharedURL: URL?
@@ -189,7 +272,7 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let url = folder.appendingPathComponent("笔记长图.png")
+    let url = folder.appendingPathComponent("NoteShot.png")
     sharedURL = url
     try bytes.write(to: url, options: .atomic)
     return url
@@ -279,10 +362,10 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       g.frame = NSRect(x: x - 6, y: h - y - length / 2, width: 12, height: length)
     }
   }
-  let readout = NSTextField(labelWithString: "720")
   var width = 720
   let size = NSPopUpButton()
-  let background = NSPopUpButton()
+  let background = NSSegmentedControl(
+    labels: ["白底", "黑底", "透明"], trackingMode: .selectOne, target: nil, action: nil)
   let stops = [540, 720, 960]
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
@@ -342,6 +425,19 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     if loaded { autoPaste() }
     return false
   }
+  private var iconObservation: NSKeyValueObservation?
+
+  private func followSystemIcon() {
+    iconObservation = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { app, _ in
+      let dark = app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      let name = dark ? "NoteShot-dark" : "NoteShot"
+      guard let url = Bundle.main.url(forResource: name, withExtension: "icns"),
+        let icon = NSImage(contentsOf: url)
+      else { return }
+      app.applicationIconImage = icon
+    }
+  }
+
   func applicationDidFinishLaunching(_ n: Notification) {
     let bar = NSMenu()
     func menu(_ title: String, _ items: [(String, Selector, String)], target: AnyObject) {
@@ -357,10 +453,10 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     }
     win.isReleasedWhenClosed = false
     menu(
-      "笔记长图",
+      "NoteShot",
       [
-        ("隐藏笔记长图", #selector(NSApplication.hide(_:)), "h"),
-        ("退出笔记长图", #selector(NSApplication.terminate(_:)), "q"),
+        ("隐藏 NoteShot", #selector(NSApplication.hide(_:)), "h"),
+        ("退出 NoteShot", #selector(NSApplication.terminate(_:)), "q"),
       ], target: NSApp)
     menu("文件", [("关闭窗口", #selector(NSWindow.performClose(_:)), "w")], target: win)
     menu(
@@ -378,13 +474,12 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     }
 
     NSApp.mainMenu = bar
-    win.title = "笔记长图"
+    win.title = "NoteShot"
     win.titleVisibility = .hidden
     win.titlebarAppearsTransparent = true
     win.isMovable = true
     win.isMovableByWindowBackground = false
-    NSApp.applicationIconImage = NSImage(
-      contentsOf: Bundle.main.url(forResource: "NoteShot", withExtension: "icns")!)
+    followSystemIcon()
     win.minSize = NSSize(width: 320, height: 300)
     win.delegate = self
     win.closeEdit = { [weak self] in self?.web.evaluateJavaScript("finishBlock()") }
@@ -393,11 +488,6 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     let prefs = UserDefaults.standard
     let old = prefs.object(forKey: "option0") as? Int ?? 1
     width = prefs.object(forKey: "paperWidth") as? Int ?? stops[old]
-    readout.toolTip = "拖动图片左右边缘调整宽度，按住 ⌥ 取消吸附"
-    readout.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
-    readout.alignment = .center
-
-    adjust(false)
     size.addItems(withTitles: ["小字 15", "正文 17", "大字 20"])
     size.selectItem(at: prefs.object(forKey: "option1") as? Int ?? 1)
     size.target = self
@@ -411,25 +501,34 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       group.translatesAutoresizingMaskIntoConstraints = false
       return group
     }
-    let widthTitle = NSTextField(labelWithString: "宽度")
-    widthTitle.font = .systemFont(ofSize: 12, weight: .medium)
-    widthTitle.textColor = .secondaryLabelColor
-    background.addItems(withTitles: ["白底", "黑底", "透明"])
-    background.selectItem(at: prefs.integer(forKey: "imageBackground"))
-    background.isBordered = false
-    background.font = .systemFont(ofSize: 13, weight: .medium)
-    background.setAccessibilityLabel("图片背景")
-    background.toolTip = "图片背景 · 透明模式使用深色文字"
-    background.target = self
-    background.action = #selector(change)
-    theme.addItems(withTitles: ["经典", "Claude", "蓝墨", "速记"])
-    theme.selectItem(at: prefs.integer(forKey: "noteTheme"))
-    theme.isBordered = false
-    theme.font = .systemFont(ofSize: 13, weight: .medium)
+    for control in [theme, background] {
+      control.segmentDistribution = .fillEqually
+      control.borderShape = .capsule
+      if #available(macOS 27, *) {
+        control.role = .tabs
+      }
+      control.target = self
+      control.action = #selector(change)
+    }
     theme.setAccessibilityLabel("排版主题")
-    theme.toolTip = "排版主题"
-    theme.target = self
-    theme.action = #selector(change)
+    let fullLabels = ThemeLabels.make(compact: false, iconsOnly: false)
+    let smallLabels = ThemeLabels.make(compact: true, iconsOnly: false)
+    let icons = ThemeLabels.make(compact: true, iconsOnly: true)
+    for (i, name) in ThemeLabels.names.enumerated() {
+      theme.setToolTip(name, forSegment: i)
+      theme.setImageScaling(.scaleNone, forSegment: i)
+    }
+    background.setAccessibilityLabel("图片背景")
+    background.setToolTip("白底", forSegment: 0)
+    background.setToolTip("黑底", forSegment: 1)
+    background.setToolTip("透明背景使用深色文字", forSegment: 2)
+    let savedBackground = prefs.integer(forKey: "imageBackground")
+    background.selectedSegment =
+      (0..<background.segmentCount).contains(savedBackground) ? savedBackground : 0
+    let requestedTheme = prefs.integer(forKey: "noteTheme")
+    let selectedTheme = requestedTheme == 1 ? 1 : 0
+    theme.selectedSegment = selectedTheme
+    if selectedTheme != requestedTheme { prefs.set(selectedTheme, forKey: "noteTheme") }
     let glyph = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { _ in
       NSColor.black.set()
       let center = NSPoint(x: 10, y: 9.6)
@@ -453,19 +552,61 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     air.target = self
     air.action = #selector(airDrop)
     air.isEnabled = false
-    let left = group([theme, background], spacing: 9)
-    let center = group([widthTitle, readout], spacing: 6)
-    let right = group([size, airGlass], spacing: 12)
+    let typeGlass = FontSizeGlass()
+    typeGlass.popup = size
+    typeGlass.cornerRadius = 18
+    let airPanel = NSView()
+    airGlass.contentView = airPanel
+    air.translatesAutoresizingMaskIntoConstraints = false
+    airPanel.addSubview(air)
+    NSLayoutConstraint.activate([
+      air.leadingAnchor.constraint(equalTo: airPanel.leadingAnchor),
+      air.trailingAnchor.constraint(equalTo: airPanel.trailingAnchor),
+      air.topAnchor.constraint(equalTo: airPanel.topAnchor),
+      air.bottomAnchor.constraint(equalTo: airPanel.bottomAnchor),
+    ])
+    let sizePanel = NSView()
+    let actionTracks = [ActionTrack.install(in: sizePanel), ActionTrack.install(in: airPanel)]
+    typeGlass.contentView = sizePanel
+    size.translatesAutoresizingMaskIntoConstraints = false
+    sizePanel.addSubview(size)
+    NSLayoutConstraint.activate([
+      size.centerXAnchor.constraint(equalTo: sizePanel.centerXAnchor),
+      size.centerYAnchor.constraint(equalTo: sizePanel.centerYAnchor),
+    ])
+    if #available(macOS 27, *) { typeGlass.effectIsInteractive = true }
+    let typeWidth = typeGlass.widthAnchor.constraint(equalToConstant: 82)
+    // A glass container composites its glass views above ordinary siblings.
+    // Put each segmented control inside the corresponding glass content view.
+    func tabGlass(_ control: NSSegmentedControl) -> NSGlassEffectView {
+      let track = NSGlassEffectView()
+      track.cornerRadius = 18
+      track.clipsToBounds = false
+      control.clipsToBounds = false
+      track.contentView = control
+      return track
+    }
+    let themeGlass = tabGlass(theme)
+    let backgroundGlass = tabGlass(background)
+    let controlHeight = themeGlass.heightAnchor.constraint(equalToConstant: 36)
+    let tabWidthDifference = themeGlass.widthAnchor.constraint(
+      equalTo: backgroundGlass.widthAnchor, constant: 14)
+    let controls = group([themeGlass, backgroundGlass, typeGlass, airGlass], spacing: 8)
+    controls.distribution = .fill
+    controls.clipsToBounds = false
+    size.setAccessibilityLabel("正文字号")
     status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     size.isBordered = false
     size.toolTip = "正文字号"
     size.font = .systemFont(ofSize: 13, weight: .medium)
-    let glass = NSGlassEffectView()
+    let glass = NSGlassEffectContainerView()
     win.toolbarGlass = glass
-    glass.cornerRadius = 24
-    if #available(macOS 27.0, *) { glass.effectIsInteractive = true }
+    glass.spacing = 0
+    glass.clipsToBounds = false
     let panel = NSView()
+    panel.clipsToBounds = false
     glass.contentView = panel
+    panel.addSubview(controls)
     win.isOpaque = false
     win.backgroundColor = .clear
     let backdrop = NSVisualEffectView()
@@ -497,33 +638,49 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       view.addSubview(g, positioned: .below, relativeTo: glass)
     }
     installEditor(view)
-    let barWidth = glass.widthAnchor.constraint(equalToConstant: 406)
-    let middle = center.centerXAnchor.constraint(equalTo: panel.centerXAnchor)
-    middle.priority = .defaultHigh
-    let inset = left.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 17)
+    let barWidth = glass.widthAnchor.constraint(equalToConstant: 498)
+    let bottom = glass.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+    let barHeight = glass.heightAnchor.constraint(equalToConstant: 48)
     win.resizeUI = { [weak self, weak view] in
       guard let self, let view else { return }
       let w = view.bounds.width
-      let compact = w < 448
-      barWidth.constant = min(406, w - 20, 300 + max(0, w - 320) * 0.55)
-      widthTitle.isHidden = compact
-      inset.constant = compact ? 8 : 17
-      left.spacing = compact ? 3 : 9
-      right.spacing = compact ? 5 : 12
-      for (i, t) in ["小字 15", "正文 17", "大字 20"].enumerated() {
-        let label = compact ? String(t.suffix(2)) : t
+      let compact = w < 480
+      let narrow = w < 430
+      let iconsOnly = w < 390
+      barWidth.constant = min(498, w - (narrow ? 16 : 20))
+      // Leave six points around the expanding tab indicator inside the container.
+      let inset = min(18, (w - barWidth.constant) / 2)
+      bottom.constant = 6 - inset
+      if let labels = iconsOnly ? icons : (compact ? smallLabels : fullLabels) {
+        for (index, image) in labels.enumerated()
+        where self.theme.image(forSegment: index) !== image {
+          self.theme.setLabel("", forSegment: index)
+          self.theme.setImage(image, forSegment: index)
+        }
+      }
+      // Keep all four glass surfaces on the same native control size.
+      let height: CGFloat = narrow ? 28 : 36
+      controlHeight.constant = height
+      barHeight.constant = height + 12
+      for surface in [themeGlass, backgroundGlass, typeGlass, airGlass] {
+        surface.cornerRadius = height / 2
+      }
+      self.air.controlSize = narrow ? .large : .extraLarge
+      tabWidthDifference.constant = iconsOnly ? -26 : (narrow ? 46 : (compact ? 52 : 60))
+      typeWidth.constant = compact ? (narrow ? 44 : 51) : 82
+      controls.spacing = narrow ? 4 : (compact ? 6 : 8)
+      for (i, title) in ["小字 15", "正文 17", "大字 20"].enumerated() {
+        let label = compact ? String(title.suffix(2)) : title
         if self.size.item(at: i)?.title != label { self.size.item(at: i)?.title = label }
       }
-      for b in [self.size, self.theme, self.background] {
-        b.font = .systemFont(ofSize: compact ? 12 : 13, weight: .medium)
+      self.size.font = .systemFont(ofSize: compact ? 12 : 13, weight: .medium)
+      for control in [self.theme, self.background] + actionTracks {
+        control.controlSize = narrow ? .large : .extraLarge
+        control.font = .systemFont(
+          ofSize: w < 360 ? 10.5 : (narrow ? 11.5 : (compact ? 12 : 13)), weight: .medium)
       }
     }
-    center.detachesHiddenViews = true
     win.resizeUI?()
-    for group in [left, center, right] {
-      panel.addSubview(group)
-      group.centerYAnchor.constraint(equalTo: panel.centerYAnchor).isActive = true
-    }
     NSLayoutConstraint.activate([
       backdrop.topAnchor.constraint(equalTo: view.topAnchor),
       backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -533,14 +690,16 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       web.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       web.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      glass.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
-      glass.centerXAnchor.constraint(equalTo: web.centerXAnchor), barWidth,
-      glass.heightAnchor.constraint(equalToConstant: 48),
-      middle,
-      inset,
-      left.trailingAnchor.constraint(lessThanOrEqualTo: center.leadingAnchor, constant: -5),
-      right.leadingAnchor.constraint(greaterThanOrEqualTo: center.trailingAnchor, constant: 5),
-      right.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -6),
+      bottom,
+      glass.centerXAnchor.constraint(equalTo: web.centerXAnchor), barWidth, barHeight,
+      controls.centerYAnchor.constraint(equalTo: panel.centerYAnchor),
+      controls.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+      controls.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
+      typeWidth, tabWidthDifference, controlHeight,
+      backgroundGlass.heightAnchor.constraint(equalTo: themeGlass.heightAnchor),
+      typeGlass.heightAnchor.constraint(equalTo: themeGlass.heightAnchor),
+      airGlass.heightAnchor.constraint(equalTo: themeGlass.heightAnchor),
+      airGlass.widthAnchor.constraint(equalTo: airGlass.heightAnchor),
     ])
     let noticePanel = NSView()
     notice.contentView = noticePanel
@@ -595,9 +754,6 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     loadText(s)
   }
   func adjust(_ final: Bool) {
-    readout.stringValue = String(width)
-    readout.textColor = .labelColor
-    if !final && loaded && stops.contains(width) { readout.textColor = .systemOrange }
     if final {
       UserDefaults.standard.set(width, forKey: "paperWidth")
       if !source.isEmpty { render() }
@@ -609,8 +765,8 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
     }
   }
   @objc func change() {
-    UserDefaults.standard.set(theme.indexOfSelectedItem, forKey: "noteTheme")
-    UserDefaults.standard.set(background.indexOfSelectedItem, forKey: "imageBackground")
+    UserDefaults.standard.set(theme.selectedSegment, forKey: "noteTheme")
+    UserDefaults.standard.set(background.selectedSegment, forKey: "imageBackground")
     UserDefaults.standard.set(size.indexOfSelectedItem, forKey: "option1")
     if !source.isEmpty { render() }
   }
@@ -645,9 +801,9 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       )
       return
     }
-    let mode = background.indexOfSelectedItem
+    let mode = background.selectedSegment
     let args: [String: Any] = [
-      "edited": edited, "theme": theme.indexOfSelectedItem, "html": rich, "mode": mode,
+      "edited": edited, "theme": theme.selectedSegment, "html": rich, "mode": mode,
       "src": source, "width": width, "size": [15, 17, 20][size.indexOfSelectedItem],
     ]
     Task { @MainActor in

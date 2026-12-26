@@ -8,38 +8,14 @@ main[data-theme="1"] {
 [data-theme="1"] h2{font-size:1.32em}
 [data-theme="1"] blockquote{border-radius:0 8px 8px 0;border-left-width:3px}
 [data-theme="1"] table{font-family:-apple-system,"PingFang SC",sans-serif}
-main[data-theme="2"] {
- --accent:#245cbb;--ink:#172849;--wash:#f0f5ff;--line:#c9d6eb;
- line-height:1.67
-}
-[data-theme="2"].dark{--accent:#91baff;--ink:#e6efff;--wash:#101d32;--line:#314469}
-[data-theme="2"] h1{padding-bottom:.32em;border-bottom:2px solid var(--accent)}
-[data-theme="2"] h2{padding-left:.5em;border-left:.2em solid var(--accent);font-size:1.26em}
-[data-theme="2"] :is(th,td){padding:7px 10px;border:1px solid var(--line)}
-[data-theme="2"]:not(.clear) th{background:var(--wash)}
-main[data-theme="3"] {
- --accent:#147253;--ink:#1b332d;--wash:#edf7f2;--line:#bfd5cc;
- padding:24px 28px;line-height:1.5
-}
-[data-theme="3"].dark{--accent:#7ad7b3;--ink:#e1f6ed;--wash:#11241d;--line:#274f41}
-[data-theme="3"] :is(p,ul,ol,pre,table,blockquote,.katex-display){margin:.48em 0}
-[data-theme="3"] :is(th,td){padding-block:5px}
-[data-theme="3"] h1{font-size:1.45em}
-[data-theme="3"] h2{font-size:1.2em;margin-top:.88em}
-[data-theme="3"] :is(h3,h4){font-size:1.05em;margin-top:.72em}
-main:not([data-theme="0"]){color:var(--ink)}
-main:not([data-theme="0"]) :is(h1,h2,h3,h4,h5,h6,blockquote,pre code){color:var(--ink)}
-main:not([data-theme="0"]) :is(a,th,code),main:not([data-theme="0"]) li::marker,
-main:is([data-theme="2"],[data-theme="3"]) :is(h2,strong){color:var(--accent)}
-main:not([data-theme="0"]) :is(hr,th,td,pre){border-color:var(--line)}
-main:not([data-theme="0"]) blockquote{border-color:var(--accent)}
-main:not([data-theme="0"],.clear) :is(blockquote,pre,code){background:var(--wash)}
-main:not([data-theme="0"]) pre{border:1px solid var(--line)}
-main:not([data-theme="0"]) pre code{color:var(--ink)}
-[data-theme="3"] blockquote>:first-child{margin-top:0}
-[data-theme="3"] blockquote>:last-child{margin-bottom:0}
-[data-theme="3"] blockquote{padding:.4em .8em}
-[data-theme="2"] tbody tr:last-child td{border-bottom:1px solid var(--line)}
+main[data-theme="1"]{color:var(--ink)}
+main[data-theme="1"] :is(h1,h2,h3,h4,h5,h6,blockquote,pre code){color:var(--ink)}
+main[data-theme="1"] :is(a,th,code),main[data-theme="1"] li::marker{color:var(--accent)}
+main[data-theme="1"] :is(hr,th,td,pre){border-color:var(--line)}
+main[data-theme="1"] blockquote{border-color:var(--accent)}
+main[data-theme="1"]:not(.clear) :is(blockquote,pre,code){background:var(--wash)}
+main[data-theme="1"] pre{border:1px solid var(--line)}
+main[data-theme="1"] pre code{color:var(--ink)}
 .sheet [data-from]{cursor:text}
 .inline-source{display:block;box-sizing:border-box;resize:none;overflow:hidden;outline:none;border:0;border-radius:4px;color:inherit;background:transparent;caret-color:#cc6239;padding:0;margin:0;width:100%;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:-3px 0 #c66944;scroll-margin:64px 0 120px}
 .sheet main:has(.inline-source){padding-bottom:42px}
