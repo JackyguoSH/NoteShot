@@ -123,3 +123,120 @@ paper.addEventListener('click',e=>{
  openBlock(target,offset)
 })
 viewport.addEventListener('click',e=>{if(e.target===viewport&&active)finishBlock()})
+
+// Markdown has no underline delimiter. Recognize only literal, attribute-free
+// underline tags and keep markdown-it's general HTML handling disabled.
+md.inline.ruler.before('html_inline','underline',(state,silent)=>{
+ if(!state.src.startsWith('<u>',state.pos))return false
+ const begin=state.pos+3,end=state.src.indexOf('</u>',begin)
+ if(end<begin || end+4>state.posMax)return false
+ if(!silent){
+  state.push('u_open','u',1)
+  state.pos=begin
+  const limit=state.posMax
+  state.posMax=end
+  state.md.inline.tokenize(state)
+  state.posMax=limit
+  state.push('u_close','u',-1)
+ }
+ state.pos=end+4
+ return true
+})
+
+function formatMarkdown(command){
+ if(!active || composing)return false
+ const {box}=active
+ const value=box.value
+ let start=box.selectionStart,end=box.selectionEnd
+ const direction=box.selectionDirection
+ box.focus({preventScroll:true})
+
+ // Go through WebKit's editing command so a format change is undoable.
+ function replace(from,to,text,a,b){
+  box.setSelectionRange(from,to)
+  if(!document.execCommand('insertText',false,text)){
+   box.setRangeText(text,from,to,'end')
+  }
+  box.setSelectionRange(from+a,from+b,direction)
+  flushInput()
+  return true
+ }
+
+ if(/^[0-6]$/.test(command)||['ordered','bullet','quote'].includes(command)){
+  const from=value.slice(0,start).lastIndexOf('\n')+1
+  const stop=value.indexOf('\n',Math.max(start,end-1))
+  const to=stop<0?value.length:stop
+  const lines=value.slice(from,to).split('\n')
+  const prefix={ordered:/^\d+[.)]\s+/,bullet:/^[-+*]\s+/,quote:/^>\s?/}[command]
+  const heading=prefix?null:'#'.repeat(Number(command))
+  const remove=prefix && lines.every(line=>!line.trim() || prefix.test(line.trimStart())) && lines.some(line=>line.trim())
+  let number=0,caret=start-from
+  const result=lines.map((line,i)=>{
+   if(!line.trim() && lines.length>1)return line
+   const indent=line.match(/^\s*/)[0], body=line.slice(indent.length)
+   let mark='',rest=body
+   if(heading!==null){
+    rest=body.replace(/^#{1,6}(?:\s+|$)/,'')
+    mark=heading?heading+' ':''
+   }else if(command==='quote'){
+    if(remove)rest=body.replace(prefix,'')
+    else mark='> '
+   }else{
+    rest=body.replace(/^(?:[-+*]|\d+[.)])\s+/,'')
+    if(!remove)mark=command==='bullet'?'- ':(++number)+'. '
+   }
+   if(i===0)caret=Math.max(indent.length+mark.length,caret+mark.length+rest.length-body.length)
+   return indent+mark+rest
+  }).join('\n')
+  if(result===value.slice(from,to))return true
+  return start===end ? replace(from,to,result,caret,caret) : replace(from,to,result,0,result.length)
+ }
+
+ if(start!==end){
+  const selected=value.slice(start,end)
+  if(!selected.trim())return false
+  start+=selected.length-selected.trimStart().length
+  end-=selected.length-selected.trimEnd().length
+ }
+ const text=value.slice(start,end)
+ if(command==='link'){
+  const label=text||'链接文字',url='https://'
+  const pos=label.length+3
+  return replace(start,end,'['+label+']('+url+')',text?pos:1,text?pos+url.length:label.length+1)
+ }
+
+ const markers={bold:'**',italic:'*',underline:'<u>',strike:'~~',code:'`'}
+ let open=markers[command],close=command==='underline'?'</u>':open
+ if(!open)return false
+ if(command==='code' && text.includes('`')){
+  const length=Math.max(...text.match(/`+/g).map(run=>run.length))+1
+  open=close='`'.repeat(length)
+  if(text.startsWith('`')||text.endsWith('`')){open+=' ';close=' '+close}
+ }
+ const left=value.slice(0,start),right=value.slice(end)
+ // One star toggles italic, two toggle bold, three allow either to be removed.
+ function marked(a,b){
+  if(!a.endsWith(open)||!b.startsWith(close))return false
+  if(command!=='italic')return true
+  return a.match(/\*+$/)[0].length%2===1 && b.match(/^\*+/)[0].length%2===1
+ }
+ if(marked(left,right)){
+  return replace(start-open.length,end+close.length,text,0,text.length)
+ }
+ if(command==='code' && text.startsWith('`')){
+  const ticks=text.match(/^`+/)[0]
+  if(text.endsWith(ticks) && text.length>2*ticks.length){
+   const inner=text.slice(ticks.length,-ticks.length)
+   return replace(start,end,inner,0,inner.length)
+  }
+ }
+ if(text.length>=open.length+close.length && marked(text,text)){
+  const inner=text.slice(open.length,-close.length)
+  return replace(start,end,inner,0,inner.length)
+ }
+ if(!text && right.startsWith(close) && left.includes(open)){
+  box.setSelectionRange(start+close.length,start+close.length)
+  return true
+ }
+ return replace(start,end,open+text+close,open.length,open.length+text.length)
+}

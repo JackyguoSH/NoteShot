@@ -23,6 +23,23 @@ final class NoteWindow: NSWindow {
     if p.y < 32 { return true }
     return paperFrame.isEmpty || !paperFrame.insetBy(dx: -12, dy: 0).contains(p)
   }
+  weak var formatMenu: NSMenu?
+
+  // Some keyboard layouts send the shifted character instead of a digit.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+    if inlineEditing, flags == [.command, .shift], let menu = formatMenu,
+      let digit = ["&": "7", "*": "8", "(": "9"][event.charactersIgnoringModifiers ?? ""],
+      let item = menu.items.first(where: {
+        $0.keyEquivalent == digit && $0.keyEquivalentModifierMask == flags
+      })
+    {
+      menu.performActionForItem(at: menu.index(of: item))
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
   override func sendEvent(_ event: NSEvent) {
     if !inlineEditing, event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76,
       event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
@@ -135,7 +152,8 @@ private final class ActionTrack: NSSegmentedControl {
 final class NoticeGlass: NSGlassEffectView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
-class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler,
+class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDelegate,
+  WKScriptMessageHandler,
   NSSharingServiceDelegate, NSToolbarDelegate, NSWindowDelegate
 {
   func windowDidResize(_ notification: Notification) {
@@ -223,6 +241,53 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
       "beginInline(\(width),\([15,17,20][size.indexOfSelectedItem]),\(background.selectedSegment),\(theme.selectedSegment))"
     )
   }
+  private func addFormatMenu(to bar: NSMenu) {
+    let menu = NSMenu(title: "格式")
+    win.formatMenu = menu
+    func add(
+      _ title: String, _ command: String, _ key: String,
+      _ modifiers: NSEvent.ModifierFlags = .command
+    ) {
+      let item = menu.addItem(
+        withTitle: title, action: #selector(formatText(_:)),
+        keyEquivalent: modifiers.contains(.shift) ? key.uppercased() : key)
+      item.target = self
+      item.keyEquivalentModifierMask = modifiers
+      item.representedObject = command
+    }
+    add("加粗", "bold", "b")
+    add("斜体", "italic", "i")
+    add("下划线", "underline", "u")
+    add("删除线", "strike", "x", [.command, .shift])
+    add("行内代码", "code", "c", [.command, .control])
+    add("插入链接", "link", "k")
+    menu.addItem(.separator())
+    add("正文", "0", "0")
+    for level in 1...6 { add("\(level) 级标题", String(level), String(level)) }
+    menu.addItem(.separator())
+    add("有序列表", "ordered", "7", [.command, .shift])
+    add("无序列表", "bullet", "8", [.command, .shift])
+    add("引用", "quote", "9", [.command, .shift])
+    bar.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(undoText) { return editing && web.undoManager?.canUndo == true }
+    if item.action == #selector(redoText) { return editing && web.undoManager?.canRedo == true }
+    return item.action != #selector(formatText(_:)) || editing
+  }
+
+  @objc func undoText() { web.undoManager?.undo() }
+  @objc func redoText() { web.undoManager?.redo() }
+
+  @objc func formatText(_ item: NSMenuItem) {
+    guard editing, let command = item.representedObject as? String else { return }
+    win.makeFirstResponder(web)
+    web.callAsyncJavaScript(
+      "return formatMarkdown(command)", arguments: ["command": command],
+      in: nil, in: .page, completionHandler: nil)
+  }
+
   func handleEdit(_ kind: String, _ text: String) {
     editing = kind != "done"
     win.inlineEditing = editing
@@ -467,12 +532,17 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessag
         ("复制 Markdown", #selector(copyText), ""),
       ], target: self)
     if let m = bar.items.last?.submenu {
+      m.addItem(withTitle: "撤销", action: #selector(undoText), keyEquivalent: "z").target = self
+      let redo = m.addItem(withTitle: "重做", action: #selector(redoText), keyEquivalent: "Z")
+      redo.target = self
+      redo.keyEquivalentModifierMask = [.command, .shift]
       m.addItem(.separator())
       for (title, action, key) in [
-        ("剪切", "cut:", "x"), ("全选", "selectAll:", "a"), ("撤销", "undo:", "z"), ("重做", "redo:", "Z"),
+        ("剪切", "cut:", "x"), ("全选", "selectAll:", "a"),
       ] { m.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key) }
     }
 
+    addFormatMenu(to: bar)
     NSApp.mainMenu = bar
     win.title = "NoteShot"
     win.titleVisibility = .hidden

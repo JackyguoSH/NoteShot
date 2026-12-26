@@ -163,12 +163,26 @@ function resize(w){
 }
 new ResizeObserver(()=>{if(current)resize(current)}).observe(paper)
 window.addEventListener('resize',()=>{if(current)resize(current)})
+const widthStops=[540,720,960]
+function snappedWidth(value,free){
+ if(free){drag.stop=null;return value}
+ // A centered page changes width twice as fast as the pointer. Keep the
+ // attraction perceptible in scaled previews, without overlapping stops.
+ function near(n,held){
+  const delta=Math.abs(value-n)
+  if(delta<=(held?44:28))return true
+  // Cap the extra reach when compressed, leaving room between adjacent stops.
+  if(delta>(held?68:44))return false
+  const edgeDistance=Math.abs(visible(value)-visible(n))/2
+  return edgeDistance<=(held?10:6)
+ }
+ if(drag.stop && near(drag.stop,true))return drag.stop
+ drag.stop=widthStops.find(n=>near(n,false))
+ return drag.stop??value
+}
 function move(x,free,final){
  const raw=Math.round(logical(drag.start+2*drag.side*(x-drag.x)))
- let value=Math.min(1440,Math.max(320,raw))
- if(free)drag.stop=null
- else if(!drag.stop||Math.abs(value-drag.stop)>24)drag.stop=[540,720,960].find(n=>Math.abs(n-value)<=16)
- value=drag.stop||value
+ const value=snappedWidth(Math.min(1440,Math.max(320,raw)),free)
  if(value!==current||final){
   resize(value)
   window.webkit.messageHandlers.edge.postMessage([value,final])
@@ -183,7 +197,7 @@ for(let side of [-1,1]){
  handle.onpointerdown=e=>{
   if(e.button!==0)return
   e.preventDefault();handle.setPointerCapture(e.pointerId)
-  drag={side,x:e.clientX,start:visible(current)}
+  drag={side,x:e.clientX,start:visible(current),stop:widthStops.includes(current)?current:null}
   page.classList.add('moving')
  }
  handle.onpointermove=e=>{if(drag&&(drag.moved||Math.abs(e.clientX-drag.x)>=2)){drag.moved=true;move(e.clientX,e.altKey,false)}}
