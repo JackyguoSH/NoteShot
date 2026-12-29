@@ -14,7 +14,14 @@ h1,h2,h3,h4,h5,h6{line-height:1.38;margin:1.25em 0 .5em;break-after:avoid;color:
 h1{font-size:1.75em}h2{font-size:1.4em}h3{font-size:1.17em}h4,h5,h6{font-size:1em}
 p,ul,ol,blockquote,pre,table{margin:.85em 0}
 ul,ol{padding-left:1.55em}li+li{margin-top:.2em}li>ol,li>ul{margin:.2em 0}
-li::marker,a{color:#08786d}blockquote{padding:.6em 1em;background:#eff8f5;border-left:4px solid #329886;color:#314f4a}
+/* Anchor the number at the paragraph margin, with a shared hanging indent per list. */
+main>ol{padding-inline-start:0}
+.numbered-section>li{list-style-position:inside}
+li[data-number]{position:relative;padding-inline-start:calc(var(--number-width) + .65em)}
+li[data-number]::marker{content:""}
+li[data-number]::before{content:attr(data-number) ".";position:absolute;inset-inline-start:0;top:0;white-space:nowrap}
+li::marker,li[data-number]::before,a{color:#08786d}
+blockquote{padding:.6em 1em;background:#eff8f5;border-left:4px solid #329886;color:#314f4a}
 blockquote>:first-child{margin-top:0}blockquote>:last-child{margin-bottom:0}
 hr{border:none;border-top:1px solid #d7e1df;margin:1.45em 0}
 code{font: .88em/1.55 Menlo,monospace;color:#a03651;background:#f5f2f4;border-radius:4px;padding:.12em .28em}
@@ -38,7 +45,7 @@ kbd{background:#ffffff20;box-shadow:0 2px #0003}
 
 main.dark{background:#000;color:#f1f2f4}
 .dark :is(h1,h2,h3,h4,h5,h6){color:#fff}
-.dark li::marker,.dark a{color:#70dcca}
+.dark li::marker,.dark li[data-number]::before,.dark a{color:#70dcca}
 .dark blockquote{background:#112421;color:#d3ede7;border-color:#52baa7}
 .dark code{background:#282126;color:#ffabc0}
 .dark pre{background:#191e24}
@@ -104,7 +111,9 @@ md.block.ruler.before('fence','displaymath',(s,l,last,silent)=>{
  if(n>=last||s.src.slice(f.close.lastIndex,s.eMarks[n]).trim())return false
  if(!silent){
   const raw=s.getLines(l,n+1,s.blkIndent,false).trim()
-  s.push('html_block','',0).content=formulaBody(raw.slice(f.length,-m[0].length),f)
+  const token=s.push('html_block','',0)
+  token.map=[l,n+1]
+  token.content=formulaBody(raw.slice(f.length,-m[0].length),f)
   s.line=n+1
  }
  return true

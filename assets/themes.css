@@ -10,7 +10,7 @@ main[data-theme="1"] {
 [data-theme="1"] table{font-family:-apple-system,"PingFang SC",sans-serif}
 main[data-theme="1"]{color:var(--ink)}
 main[data-theme="1"] :is(h1,h2,h3,h4,h5,h6,blockquote,pre code){color:var(--ink)}
-main[data-theme="1"] :is(a,th,code),main[data-theme="1"] li::marker{color:var(--accent)}
+main[data-theme="1"] :is(a,th,code),main[data-theme="1"] li::marker,main[data-theme="1"] li[data-number]::before{color:var(--accent)}
 main[data-theme="1"] :is(hr,th,td,pre){border-color:var(--line)}
 main[data-theme="1"] blockquote{border-color:var(--accent)}
 main[data-theme="1"]:not(.clear) :is(blockquote,pre,code){background:var(--wash)}
@@ -18,3 +18,15 @@ main[data-theme="1"] pre{border:1px solid var(--line)}
 main[data-theme="1"] pre code{color:var(--ink)}
 .sheet [data-from]{cursor:text}
 .inline-source{display:block;box-sizing:border-box;resize:none;overflow:hidden;outline:none;border:0;border-radius:4px;color:inherit;background:transparent;caret-color:#cc6239;padding:0;margin:0;width:100%;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:-3px 0 #c66944;scroll-margin:64px 0 120px}
+.inline-source.range-owner{position:absolute;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none}
+main>.range-owner:first-child+*{margin-top:0}
+::highlight(note-selection){background-color:rgba(59,139,246,.33)}
+.sheet ul>li.selected-marker{position:relative}
+.sheet ul>li.selected-marker::before{content:"";position:absolute;inset-inline-start:-1.07em;top:0;width:.5em;height:1lh;pointer-events:none}
+.sheet li.selected-marker::before{background-color:rgba(59,139,246,.33)}
+.sheet main>.katex-display::selection,.sheet main>.katex-display *::selection,
+.sheet main>.katex-display::highlight(note-selection),.sheet main>.katex-display *::highlight(note-selection){background-color:transparent}
+.sheet .selected-math>.katex>.katex-html::before{
+ content:"";position:absolute;inset:-.16em calc(var(--math-inset) - .25em);
+ border-radius:.18em;background-color:rgba(59,139,246,.38);pointer-events:none
+}

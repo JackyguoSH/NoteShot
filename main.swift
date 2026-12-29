@@ -6,7 +6,6 @@ final class NoteWindow: NSWindow {
   var closeEdit: (() -> Void)?
   var resizeUI: (() -> Void)?
 
-  weak var editControl: NSView?
   weak var toolbarGlass: NSView?
   weak var shareButton: NSButton?
   var paperFrame = NSRect.zero
@@ -15,7 +14,6 @@ final class NoteWindow: NSWindow {
     let local = content.convert(point, from: nil)
     let p = NSPoint(x: local.x, y: content.bounds.height - local.y)
     guard content.bounds.insetBy(dx: 5, dy: 5).contains(local) else { return false }
-    if let v = editControl, v.convert(v.bounds, to: nil).contains(point) { return false }
 
     if p.y < 48 && p.x < 86 { return false }
     if let bar = toolbarGlass, bar.frame.contains(local) { return false }
@@ -154,14 +152,12 @@ final class NoticeGlass: NSGlassEffectView {
 }
 class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDelegate,
   WKScriptMessageHandler,
-  NSSharingServiceDelegate, NSToolbarDelegate, NSWindowDelegate
+  NSSharingServiceDelegate, NSWindowDelegate
 {
   func windowDidResize(_ notification: Notification) {
     win.resizeUI?()
     placeGrips()
   }
-  let editButton = NSButton()
-  let editItem = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier("editNote"))
   var editing = false
   var edited = false
   var editPending = false
@@ -179,56 +175,6 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     glass.contentView = button
     if #available(macOS 27.0, *) { glass.effectIsInteractive = true }
     return glass
-  }
-  func updateEditIcon() {
-    let name = editing ? "完成编辑" : "编辑 Markdown"
-    let symbol = editing ? "checkmark" : "square.and.pencil"
-    let config = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-    editButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)?
-      .withSymbolConfiguration(config)
-    editButton.setAccessibilityLabel(name)
-    editButton.toolTip = name + "  ⌘E"
-  }
-  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [.flexibleSpace, editItem.itemIdentifier]
-  }
-  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    toolbarAllowedItemIdentifiers(toolbar)
-  }
-  func toolbar(
-    _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-    willBeInsertedIntoToolbar flag: Bool
-  ) -> NSToolbarItem? {
-    id == editItem.itemIdentifier ? editItem : nil
-  }
-  func installEditor(_ view: NSView) {
-    let bar = NSToolbar(identifier: "NoteActions")
-    bar.delegate = self
-    bar.displayMode = .iconOnly
-    editItem.isBordered = false
-    editItem.autovalidates = false
-    let holder = NSView(frame: NSRect(x: 0, y: 0, width: 44, height: 52))
-    editButton.translatesAutoresizingMaskIntoConstraints = false
-    let circle = roundControl(editButton)
-    for v in [circle, editButton] {
-      v.widthAnchor.constraint(equalToConstant: 36).isActive = true
-      v.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    }
-    circle.translatesAutoresizingMaskIntoConstraints = false
-    holder.addSubview(circle)
-    NSLayoutConstraint.activate([
-      holder.widthAnchor.constraint(equalToConstant: 44),
-      circle.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
-      circle.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
-    ])
-    editItem.view = holder
-    win.editControl = holder
-    editButton.target = self
-    editButton.action = #selector(toggleEditing)
-    updateEditIcon()
-    win.toolbarStyle = .unified
-    win.toolbar = bar
-    win.titlebarSeparatorStyle = .none
   }
   @objc func toggleEditing() {
     guard loaded else { return }
@@ -291,7 +237,6 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
   func handleEdit(_ kind: String, _ text: String) {
     editing = kind != "done"
     win.inlineEditing = editing
-    updateEditIcon()
     if kind == "change" {
       version += 1
       png = nil
@@ -318,6 +263,11 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     } else {
       copyPNG()
     }
+  }
+  @objc func selectDocumentText() {
+    guard loaded else { return }
+    win.makeFirstResponder(web)
+    web.evaluateJavaScript("selectDocument()")
   }
   @objc func selectPaste(_ sender: Any?) {
     if editing {
@@ -539,9 +489,8 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
       redo.target = self
       redo.keyEquivalentModifierMask = [.command, .shift]
       m.addItem(.separator())
-      for (title, action, key) in [
-        ("剪切", "cut:", "x"), ("全选", "selectAll:", "a"),
-      ] { m.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key) }
+      m.addItem(withTitle: "剪切", action: NSSelectorFromString("cut:"), keyEquivalent: "x")
+      m.addItem(withTitle: "全选", action: #selector(selectDocumentText), keyEquivalent: "a").target = self
     }
 
     addFormatMenu(to: bar)
@@ -682,9 +631,10 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     win.isOpaque = false
     win.backgroundColor = .clear
     let backdrop = NSVisualEffectView()
-    backdrop.material = .sidebar
+    backdrop.material = .hudWindow
     backdrop.blendingMode = .behindWindow
-    backdrop.state = .followsWindowActiveState
+    // Keep the native blur when focus moves back to the source app.
+    backdrop.state = .active
     web.underPageBackgroundColor = .clear
     // WebKit paints its own canvas behind transparent HTML on macOS.
     if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
@@ -713,7 +663,10 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
       g.contentView = base
       view.addSubview(g, positioned: .below, relativeTo: glass)
     }
-    installEditor(view)
+    // Keep the system inset for the window controls without any toolbar actions.
+    win.toolbarStyle = .unified
+    win.toolbar = NSToolbar(identifier: "NoteActions")
+    win.titlebarSeparatorStyle = .none
     let barWidth = glass.widthAnchor.constraint(equalToConstant: 498)
     let bottom = glass.bottomAnchor.constraint(equalTo: view.bottomAnchor)
     let barHeight = glass.heightAnchor.constraint(equalToConstant: 48)
@@ -922,7 +875,7 @@ func encode(_ data: Data, _ mode: Int) -> Data? {
     let page = doc.page(at: 1)
   else { return nil }
   let b = page.getBoxRect(.mediaBox)
-  let scale = min(2, 32000 / b.height)
+  let scale = min(2.5, 32000 / b.height)
   guard scale >= 0.85 else { return nil }
   let w = Int(ceil(b.width * scale))
   let h = Int(ceil(b.height * scale))
