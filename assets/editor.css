@@ -1,0 +1,10 @@
+.sheet :is(td,th)>.inline-source{
+ min-width:0;max-width:100%;font:inherit;color:inherit;text-align:inherit;
+ border-radius:.14em;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent,#08786d) 65%,transparent)
+}
+.sheet .formula-preview{
+ pointer-events:none;user-select:none;-webkit-user-select:none;
+ overflow-wrap:anywhere;overflow:hidden;margin:.35em 0 .8em
+}
+.sheet .formula-preview>.katex-display{margin:.3em 0}
+.sheet .inline-source.math-source{font: .9em/1.65 Menlo,monospace}

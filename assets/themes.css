@@ -30,3 +30,24 @@ main>.range-owner:first-child+*{margin-top:0}
  content:"";position:absolute;inset:-.16em calc(var(--math-inset) - .25em);
  border-radius:.18em;background-color:rgba(59,139,246,.38);pointer-events:none
 }
+
+/* Keep numeric columns intact and let longer text wrap at natural boundaries. */
+main :is(td,th){padding-inline:var(--cell-pad,7px);overflow-wrap:anywhere}
+main :is(td,th):first-child{padding-inline-start:0}
+main :is(td,th):last-child{padding-inline-end:0}
+main :is(p,li,td,th){line-break:strict}
+main .katex-display+.katex-display{margin-block-start:1.08em}
+main :not(.katex-display)>.katex{vertical-align:.025em}
+main .katex-html>.note-break{height:.45em}
+.sheet .selected-math>.katex>.katex-html[style*="--wrap-inset"]::before{
+ inset-inline:calc(var(--wrap-inset) - .25em)
+}
+
+/* Both palettes are independent of the macOS appearance to match exported paper. */
+main pre{--syn-key:#905079;--syn-str:#13715c;--syn-num:#1a60a2;--syn-fn:#774613;--syn-note:#616b76}
+main.dark pre{--syn-key:#f3a8d1;--syn-str:#9adbb3;--syn-num:#9bcaff;--syn-fn:#ffc88f;--syn-note:#a9afb9}
+.syn-keyword{color:var(--syn-key)}
+.syn-string{color:var(--syn-str)}
+.syn-literal{color:var(--syn-num)}
+.syn-call{color:var(--syn-fn)}
+.syn-comment{color:var(--syn-note)}

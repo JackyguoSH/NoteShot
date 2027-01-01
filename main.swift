@@ -2,6 +2,7 @@ import Cocoa
 import WebKit
 
 final class NoteWindow: NSWindow {
+  weak var preview: PaperPreview?
   var inlineEditing = false
   var closeEdit: (() -> Void)?
   var resizeUI: (() -> Void)?
@@ -26,6 +27,11 @@ final class NoteWindow: NSWindow {
   // Some keyboard layouts send the shifted character instead of a digit.
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+    if (flags == .command && event.charactersIgnoringModifiers == "=") ||
+       (flags == [.command, .shift] && event.charactersIgnoringModifiers == "+") {
+      preview?.larger()
+      return true
+    }
     if inlineEditing, flags == [.command, .shift], let menu = formatMenu,
       let digit = ["&": "7", "*": "8", "(": "9"][event.charactersIgnoringModifiers ?? ""],
       let item = menu.items.first(where: {
@@ -39,6 +45,7 @@ final class NoteWindow: NSWindow {
   }
 
   override func sendEvent(_ event: NSEvent) {
+    if preview?.handle(event) == true { return }
     if !inlineEditing, event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76,
       event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
       attachedSheet == nil, NSApp.modalWindow == nil, !(firstResponder is NSTextView),
@@ -154,6 +161,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
   WKScriptMessageHandler,
   NSSharingServiceDelegate, NSWindowDelegate
 {
+  func applicationWillTerminate(_ notification: Notification) { if editPending { history.save() } }
   func windowDidResize(_ notification: Notification) {
     win.resizeUI?()
     placeGrips()
@@ -208,7 +216,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     add("行内代码", "code", "c", [.command, .control])
     add("插入链接", "link", "k")
     menu.addItem(.separator())
-    add("正文", "0", "0")
+    add("正文", "0", "0", [.command, .option])
     for level in 1...6 { add("\(level) 级标题", String(level), String(level)) }
     menu.addItem(.separator())
     add("有序列表", "ordered", "7", [.command, .shift])
@@ -217,14 +225,27 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     bar.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
   }
 
+  lazy var exports = NoteExports(owner: self)
+  lazy var preview = PaperPreview(self, testing: false)
+  lazy var history = NoteHistory(self, testing: false)
+  var canUndoNote = false
+  var canRedoNote = false
+
+  func beginDocument() {
+    canUndoNote = false
+    canRedoNote = false
+    preview.reset()
+    web.evaluateJavaScript("resetReadingPosition(); resetEditHistory()")
+  }
+
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(undoText) { return editing && web.undoManager?.canUndo == true }
-    if item.action == #selector(redoText) { return editing && web.undoManager?.canRedo == true }
+    if item.action == #selector(undoText) { return canUndoNote }
+    if item.action == #selector(redoText) { return canRedoNote }
     return item.action != #selector(formatText(_:)) || editing
   }
 
-  @objc func undoText() { web.undoManager?.undo() }
-  @objc func redoText() { web.undoManager?.redo() }
+  @objc func undoText() { web.evaluateJavaScript("stepEditHistory(false)") }
+  @objc func redoText() { web.evaluateJavaScript("stepEditHistory(true)") }
 
   @objc func formatText(_ item: NSMenuItem) {
     guard editing, let command = item.representedObject as? String else { return }
@@ -235,6 +256,11 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
   }
 
   func handleEdit(_ kind: String, _ text: String) {
+    if kind == "undoState" {
+      canUndoNote = text.first == "1"
+      canRedoNote = text.last == "1"
+      return
+    }
     editing = kind != "done"
     win.inlineEditing = editing
     if kind == "change" {
@@ -363,7 +389,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
   var noticeWidth: NSLayoutConstraint?
 
   let grips = [NoticeGlass(), NoticeGlass()]
-  func placeGrips() {
+  func placeGrips(animate: Bool = false) {
     // The reported paper rect has a top-left origin. Convert to AppKit only at the end.
     let rect = win.paperFrame
     let h = web.bounds.height
@@ -376,7 +402,11 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
       grip.isHidden = rect.isEmpty || span < 14
       guard !grip.isHidden else { continue }
       let x = idx == 0 ? rect.minX : rect.maxX
-      grip.frame = NSRect(x: x - 6, y: center - length / 2, width: 12, height: length)
+      let diameter: CGFloat = preview.resizing ? 16 : 12
+      let gripLength = preview.resizing ? min(length + 8, span - 2) : length
+      grip.cornerRadius = diameter / 2
+      let frame = NSRect(x: x - diameter / 2, y: center - gripLength / 2, width: diameter, height: gripLength)
+      if animate { grip.animator().frame = frame } else { grip.frame = frame }
     }
   }
   var width = 720
@@ -399,13 +429,16 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
       placeGrips()
       return
     }
-    guard message.name == "edge", args.count == 2 else { return }
+    guard message.name == "edge", args.count == 3 else { return }
     width = max(320, min(1440, args[0].intValue))
+    preview.edge(width, final: args[1].boolValue, snapped: args[2].boolValue)
     adjust(args[1].boolValue)
   }
   var source = "", version = 0, loaded = false
   var rich = "", markdown = ""
   func loadText(_ text: String) {
+    history.beginImport()
+    beginDocument()
     edited = false
     editPending = false
     source = text
@@ -455,6 +488,18 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     }
   }
 
+  @objc func showAbout(_ sender: Any?) {
+    let style = NSMutableParagraphStyle()
+    style.alignment = .center
+    let profile = NSAttributedString(string: "GitHub · @JackyguoSH", attributes: [
+      .link: URL(string: "https://github.com/JackyguoSH")!,
+      .font: NSFont.systemFont(ofSize: 13),
+      .foregroundColor: NSColor.linkColor,
+      .paragraphStyle: style
+    ])
+    NSApp.orderFrontStandardAboutPanel(options: [.credits: profile])
+  }
+
   func applicationDidFinishLaunching(_ n: Notification) {
     let bar = NSMenu()
     func menu(_ title: String, _ items: [(String, Selector, String)], target: AnyObject) {
@@ -475,6 +520,11 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
         ("隐藏 NoteShot", #selector(NSApplication.hide(_:)), "h"),
         ("退出 NoteShot", #selector(NSApplication.terminate(_:)), "q"),
       ], target: NSApp)
+    if let appMenu = bar.items.first?.submenu {
+      appMenu.insertItem(.separator(), at: 0)
+      appMenu.insertItem(withTitle: "关于 NoteShot", action: #selector(showAbout(_:)),
+                         keyEquivalent: "", at: 0).target = self
+    }
     menu("文件", [("关闭窗口", #selector(NSWindow.performClose(_:)), "w")], target: win)
     menu(
       "编辑",
@@ -494,6 +544,9 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     }
 
     addFormatMenu(to: bar)
+    if let fileMenu = bar.items[1].submenu { exports.install(in: fileMenu) }
+    preview.install(on: bar)
+    history.install(on: bar)
     NSApp.mainMenu = bar
     win.title = "NoteShot"
     win.titleVisibility = .hidden
@@ -764,6 +817,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) { decisionHandler(a.request.url?.isFileURL == true ? .allow : .cancel) }
   func webView(_ w: WKWebView, didFinish nav: WKNavigation!) {
+    preview.applyGrid()
     loaded = true
     if !source.isEmpty && seen == board.changeCount {
       render()
@@ -842,13 +896,14 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
       do {
         let result: Any = try await withCheckedThrowingContinuation { cont in
           web.callAsyncJavaScript(
-            "const text=edited ? src : restoreTables(src,html);return [text,await layout(text,width,size,mode,theme,edited)]",
+            "const text=edited ? src : normalizeNoteSource(restoreTables(src,html));return [text,await layout(text,width,size,mode,theme,edited)]",
             arguments: args, in: nil, in: .page
           ) { cont.resume(with: $0) }
         }
         guard ticket == version, let pair = result as? [Any], let values = pair.last as? [NSNumber]
         else { return }
         markdown = pair[0] as? String ?? source
+        history.save()
         let r = values.map { CGFloat($0.doubleValue) }
         let config = WKPDFConfiguration()
         config.allowTransparentBackground = mode == 2
@@ -858,7 +913,7 @@ class App: NSObject, NSMenuItemValidation, NSApplicationDelegate, WKNavigationDe
         let data = await Task.detached { encode(pdf, mode) }.value
         guard ticket == version else { return }
         guard let data = data else {
-          inform("图片过长，请分段粘贴")
+          inform("图片过长，请用文件菜单分段保存")
           return
         }
         png = data

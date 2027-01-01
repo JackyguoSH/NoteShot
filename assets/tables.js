@@ -22,7 +22,7 @@ function richTableSource(html){
    if(rows.length<2||rows[0].length<2||rows.some(r=>r.length!==rows[0].length))throw Error('irregular')
    return pipeTable(rows)
   }
-  if(tag==='br')return '\n'
+  if(tag==='br')return n.closest('td,th')?'<br>':'\n'
   if(tag==='pre')return '\n\n~~~\n'+n.textContent+'\n~~~\n\n'
   if(tag==='code')return String.fromCharCode(96)+n.textContent+String.fromCharCode(96)
   if(n.matches('.katex,.katex-display')){
@@ -76,7 +76,7 @@ function alignTables(root){
   const [header,...rows]=table.rows
   if(!rows.length)continue
   Array.from(header.cells).forEach((cell,i)=>{
-   if(rows.every(row=>numeric(row.cells[i]?.textContent||''))){
+   if(rows.every(row=> !row.cells[i]?.querySelector('br')&&numeric(row.cells[i]?.textContent||''))){
     for(const r of table.rows){
      const c=r.cells[i]
      if(!c.style.textAlign)c.style.textAlign='right'

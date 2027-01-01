@@ -56,6 +56,7 @@ main.clear,.clear :is(blockquote,code,pre,th){background:transparent}
 #start img{margin-bottom:8px}
 #start kbd{margin-left:5px;font-size:12px}
 </style><link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="preview.css">
 <div id="start"><div>
 <picture><source media="(prefers-color-scheme: dark)" srcset="mark-dark.png"><img src="mark.png" width="82" height="82" alt=""></picture>
 <div>粘贴 Markdown <kbd>⌘ V</kbd></div>
@@ -64,6 +65,16 @@ main.clear,.clear :is(blockquote,code,pre,th){background:transparent}
 <script src="tables.js"></script><script src="markdown-it.min.js"></script><script src="katex.min.js"></script>
 <script>
 let md=markdownit({html:false,breaks:true}),paper=document.querySelector('main')
+// Allow only bare line breaks. Keep HTML disabled and code spans literal.
+md.inline.ruler.before('html_inline','note_break',(state,silent)=>{
+ if(state.src[state.pos]!=='<')return false
+ const match=/^<br[ \t]*\/?>/i.exec(state.src.slice(state.pos,state.posMax))
+ if(!match)return false
+ if(!silent)state.push('note_break','br',0)
+ state.pos+=match[0].length
+ return true
+})
+md.renderer.rules.note_break=()=>'<br>'
 md.renderer.rules.image=(tokens,i)=>'〔图片：'+md.utils.escapeHtml(tokens[i].content||'未加载')+'〕'
 const math=(s,displayMode)=>katex.renderToString(s.trim(),{displayMode,trust:false,throwOnError:false,maxSize:20,output:'html'})
 const invisible=/[\u200b\u2060\ufeff]/g
@@ -97,7 +108,11 @@ md.inline.ruler.before('escape','formula',(state,silent)=>{
  if(!m||m.index<=start||f.close.lastIndex>state.posMax)return false
  const body=s.slice(start,m.index)
  if(f.length===1&&(/\s$/.test(body)||body.includes('\n')))return false
- if(!silent)state.push('html_inline','',0).content=formulaBody(body,f)
+ if(!silent){
+  const token=state.push('html_inline','',0)
+  token.content=formulaBody(body,f)
+  token.meta={tex:s.slice(p,f.close.lastIndex)}
+ }
  state.pos=f.close.lastIndex;return true
 })
 md.block.ruler.before('fence','displaymath',(s,l,last,silent)=>{
@@ -138,7 +153,7 @@ const root=document.documentElement
 root.style.overflowX='hidden'
 const page=document.createElement('div')
 const viewport=document.createElement('div')
-viewport.style.cssText='position:fixed;inset:0;overflow-y:auto;overflow-x:hidden;display:none'
+viewport.style.cssText='position:fixed;inset:0;overflow:auto;padding-inline:24px;display:none'
 const clip=document.createElement('div')
 clip.className='paper-clip'
 page.className='sheet'
@@ -146,7 +161,7 @@ paper.before(viewport);viewport.append(page);page.append(clip);clip.append(paper
 const output=document.createElement('main')
 document.body.append(output)
 output.style.cssText='position:absolute;left:2000px;top:0;margin:0;pointer-events:none;box-shadow:0 0 0 4px white'
-let current=0,drag=null,previous=''
+let current=0,drag=null,previous='',previewScale=1,layoutRevision=0
 function limits(){
  const limit=Math.min(1440,viewport.clientWidth-(viewport.clientWidth<450?54:64))
  return [limit,Math.min(960,limit*.72)]
@@ -171,10 +186,11 @@ function resize(w,refit=false){
  const progress=!active && range>0 ? Math.min(1,viewport.scrollTop/range) : 0
  const changed=w!==current
  current=w
- const vw=visible(w),factor=vw/w
+ const vw=visible(w)*previewScale,factor=vw/w
  page.style.width=vw+'px'
  paper.style.width=w+'px'
  paper.style.transform='scale('+factor+')'
+ if(changed&&drag&&paper.offsetWidth)fitTypography(paper)
  if(active&&(refit||changed))measureInput()
  page.style.setProperty('--sheet-height',paper.getBoundingClientRect().height+'px')
  if(progress>0)viewport.scrollTop=progress*(viewport.scrollHeight-viewport.clientHeight)
@@ -192,7 +208,7 @@ function snappedWidth(value,free){
   if(delta<=(held?44:28))return true
   // Cap the extra reach when compressed, leaving room between adjacent stops.
   if(delta>(held?68:44))return false
-  const edgeDistance=Math.abs(visible(value)-visible(n))/2
+  const edgeDistance=Math.abs(visible(value)-visible(n))*(drag.zoom||1)/2
   return edgeDistance<=(held?10:6)
  }
  if(drag.stop && near(drag.stop,true))return drag.stop
@@ -200,11 +216,12 @@ function snappedWidth(value,free){
  return drag.stop??value
 }
 function move(x,free,final){
- const raw=Math.round(logical(drag.start+2*drag.side*(x-drag.x)))
+ const raw=Math.round(logical(drag.start+2*drag.side*(x-drag.x)/(drag.zoom||1)))
  const value=snappedWidth(Math.min(1440,Math.max(320,raw)),free)
- if(value!==current||final){
+ if(value!==current||final||!drag.reported){
+  drag.reported=true
   resize(value)
-  window.webkit.messageHandlers.edge.postMessage([value,final])
+  window.webkit.messageHandlers.edge.postMessage([value,final,drag.stop!=null&&!free])
  }
 }
 for(let side of [-1,1]){
@@ -216,7 +233,7 @@ for(let side of [-1,1]){
  handle.onpointerdown=e=>{
   if(e.button!==0)return
   e.preventDefault();handle.setPointerCapture(e.pointerId)
-  drag={side,x:e.clientX,start:visible(current),stop:widthStops.includes(current)?current:null}
+  drag={side,x:e.clientX,start:visible(current),zoom:previewScale,stop:widthStops.includes(current)?current:null}
   page.classList.add('moving')
  }
  handle.onpointermove=e=>{if(drag&&(drag.moved||Math.abs(e.clientX-drag.x)>=2)){drag.moved=true;move(e.clientX,e.altKey,false)}}
@@ -226,10 +243,11 @@ for(let side of [-1,1]){
   drag=null;page.classList.remove('moving')
  }
  handle.onlostpointercapture=()=>{
-  if(drag){window.webkit.messageHandlers.edge.postMessage([current,true]);drag=null;page.classList.remove('moving')}
+  if(drag){window.webkit.messageHandlers.edge.postMessage([current,true,false]);drag=null;page.classList.remove('moving')}
  }
 }
 function resetPreview(){
+ layoutRevision++
  current=0;previous='';draft=''
  viewport.style.display='none'
  paper.replaceChildren();output.replaceChildren()
@@ -244,6 +262,13 @@ function stylePreview(width,size,mode,theme){
  resize(width,true)
 }
 async function layout(src,width,size,mode,theme,edited){
+ const revision=++layoutRevision
+ // Reuse preview nodes when only the background changes. This lets WebKit
+ // animate text and paper together, without ever animating export colors.
+ const sameLayout=previous===src&&current===width&&paper.dataset.theme===String(theme)&&
+  paper.style.fontSize===size+'px'&&paper.childElementCount>0
+ const restyle=!!active&&!sameLayout&&
+  (current!==width||paper.dataset.theme!==String(theme)||paper.style.fontSize!==size+'px')
  output.dataset.theme=String(theme)
  output.className=['','dark','clear'][mode]
  output.style.boxShadow=mode===2?'none':'0 0 0 4px '+(mode===1?'black':'white')
@@ -253,19 +278,22 @@ async function layout(src,width,size,mode,theme,edited){
  if(!active)draft=src.replace(/\r\n?/g,"\n")
  output.innerHTML=renderBlocks(src.replace(/\r\n?/g,"\n"))
  alignTables(output)
- if(!active)paper.innerHTML=output.innerHTML
+ if(!active&&!sameLayout)paper.innerHTML=output.innerHTML
  stylePreview(width,size,mode,theme)
  void output.offsetHeight
  await document.fonts.ready
- for(let e of output.querySelectorAll('.katex-html,table')){
- let w=e.closest('td,th,li,blockquote')||output,css=getComputedStyle(w)
- let limit=w.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight)-2
- let actual=Math.max(e.scrollWidth,e.getBoundingClientRect().width)
- if(actual>limit&&limit>10)e.style.zoom=limit/actual
- }
- if(!active)paper.innerHTML=output.innerHTML
+ if(layoutRevision!==revision)return null
+ fitTypography(output)
+ if(restyle&&active)fitTypography(paper)
+ if(!active&&!sameLayout)paper.innerHTML=output.innerHTML
  resize(width,true)
  void output.offsetHeight
  return [offset,0,width,output.offsetHeight]
 }
-</script><script src="inline.js"></script></html>
+</script>
+<script src="typography.js"></script>
+<script src="syntax.js"></script>
+<link rel="stylesheet" href="editor.css"><script src="editor.js"></script>
+<script src="inline.js"></script>
+<script src="preview.js"></script><script src="exports.js"></script>
+</html>

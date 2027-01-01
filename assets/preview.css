@@ -1,0 +1,13 @@
+.dark-grid .paper-clip:has(>main.clear){
+ background:conic-gradient(#515359 25%,#44464b 0 50%,#515359 0 75%,#44464b 0) 0 0/14px 14px
+}
+/* Keep the live field readable without changing transparent image ink. */
+.dark-grid .paper-clip>main.clear :is(.inline-source,.formula-preview){
+ background-color:#fff;color:#202b31
+}
+@media(prefers-reduced-motion:no-preference){
+ .paper-clip>main{transition:background-color .16s ease,color .16s ease}
+ .paper-clip>main :is(p,h1,h2,h3,h4,h5,h6,pre,code,blockquote,th,td){
+  transition:color .16s ease,background-color .16s ease,border-color .16s ease
+ }
+}

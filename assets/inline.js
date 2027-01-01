@@ -28,6 +28,8 @@ function renderBlocks(src){
   if(t.map)for(const item of block){
    if(item.type==='list_item_open'&&item.map)item.attrSet('data-marker',starts[item.map[0]]-starts[t.map[0]])
   }
+  if(t.type==='table_open')markTableCells(block,lines,starts)
+  if(t.map)markInlineMath(block,src.slice(starts[t.map[0]],starts[t.map[1]]))
   const part=md.renderer.render(block,md.options,env)
   if(!t.map){html+=part;continue}
   let end=Math.min(src.length,starts[t.map[1]]-1)
@@ -42,17 +44,28 @@ function measureInput(){
  box.style.height='0px'
  box.style.height=Math.max(box.scrollHeight,Math.ceil(parseFloat(getComputedStyle(box).lineHeight)))+'px'
 }
-function flushInput(){
+function flushInput(type){
  if(!active)return
- const {box,before,after}=active
- let value=before+box.value+after
- if(value!==draft){revealRange();draft=value;sendEdit('change',draft)}
+ if(active.cell)normalizeCell(active.box)
+ const value=editSource()
+ if(value!==draft){
+  saveEdit(value,type)
+  revealRange()
+  draft=value
+  sendEdit('change',draft)
+ }
+ active.pending=null
+ updateFormula()
  resize(current,true)
 }
 function repaint(){
- paper.innerHTML=renderBlocks(draft)
- alignTables(paper)
+ // Navigating unchanged paragraphs or cells can reuse the measured output.
  if(draft===previous && output.children.length)paper.innerHTML=output.innerHTML
+ else{
+  paper.innerHTML=renderBlocks(draft)
+  alignTables(paper)
+  if(typeof fitTypography==='function')fitTypography(paper)
+ }
  resize(current,true)
 }
 function finishBlock(exit=true){
@@ -64,15 +77,25 @@ function finishBlock(exit=true){
  repaint()
  if(exit)sendEdit('done',draft)
 }
-function openBlock(el,offset,focus=true,span=null){
- const start=span?span.start:el?+el.dataset.from:0,end=span?span.end:el?+el.dataset.to:draft.length
+function openBlock(el,offset,focus=true,span=null,cell=null,inlineMath=false){
+ let start=span?span.start:el?+el.dataset.from:0,end=span?span.end:el?+el.dataset.to:draft.length
+ if(cell){
+  end=start+Number(cell.dataset.cellEnd)
+  start+=Number(cell.dataset.cellStart)
+ }
  const box=document.createElement('textarea')
  box.className='inline-source'
  box.setAttribute('aria-label','编辑 Markdown')
  box.spellcheck=false;box.autocapitalize='off';box.setAttribute('autocorrect','off')
  box.value=draft.slice(start,end)
- active={box,span,originalLength:draft.length,before:draft.slice(0,start),after:draft.slice(end)}
- if(span){
+ const display=el?.matches('.katex-display')
+ active={box,span,cell,display,code:el?.matches('pre'),owner:++edits.owner,
+         originalLength:draft.length,before:draft.slice(0,start),after:draft.slice(end)}
+ if(cell){
+  box.setAttribute('aria-label','编辑第'+(cell.parentElement.rowIndex+1)+'行第'+(cell.cellIndex+1)+'列')
+  active.fill=' | '.repeat(Number(cell.dataset.fill||0))
+  cell.replaceChildren(box)
+ }else if(span){
   box.classList.add('range-owner')
   span.blocks[0].before(box)
  }else if(el){
@@ -84,13 +107,30 @@ function openBlock(el,offset,focus=true,span=null){
   if(el.matches('pre,table,.katex-display'))box.style.fontFamily='Menlo,monospace'
   el.replaceWith(box)
  }else paper.replaceChildren(box)
- box.oncompositionstart=()=>{revealRange();composing=true}
+ if(display||inlineMath){
+  const preview=document.createElement('div')
+  preview.className='formula-preview'
+  preview.setAttribute('aria-live','polite')
+  active.preview=preview
+  box.after(preview)
+  if(display)box.classList.add('math-source')
+  updateFormula()
+ }
+ box.onbeforeinput=e=>{
+  if(e.inputType==='historyUndo'||e.inputType==='historyRedo'){
+   e.preventDefault()
+   stepEditHistory(e.inputType==='historyRedo')
+  }else rememberEdit()
+ }
+ box.oncompositionstart=()=>{rememberEdit();revealRange();composing=true}
  box.oncompositionend=()=>{composing=false;flushInput()}
- box.oninput=e=>{if(!composing&&!e.isComposing)flushInput();else resize(current,true)}
+ box.oninput=e=>{if(!composing&&!e.isComposing)flushInput(e.inputType);else resize(current,true)}
  box.onkeydown=e=>{
   if(composing||e.isComposing)return
+  if(handleEditorKey(e)){e.preventDefault();return}
   if(e.key==='Escape'||(e.metaKey&&e.key==='Enter')){e.preventDefault();finishBlock();return}
   if(e.metaKey&&!e.ctrlKey&&!e.altKey){
+   if(e.key.toLowerCase()==='z'){e.preventDefault();stepEditHistory(e.shiftKey);return}
    if(e.key.toLowerCase()==='a'){e.preventDefault();selectDocument();return}
    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
     e.preventDefault();jumpDocument(e.key==='ArrowDown',e.shiftKey);return
@@ -100,7 +140,7 @@ function openBlock(el,offset,focus=true,span=null){
   const left=head===0 && active.before && ['ArrowLeft','ArrowUp','Backspace'].includes(e.key)
   const right=head===box.value.length && active.after && ['ArrowRight','ArrowDown','Delete'].includes(e.key)
   if((left||right)&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
-   const join=active.before.length+head
+   const join=fieldStart()+head
    const prev=join-(active.before.match(/\n+$/)?.[0].length||0)
    const next=join+(active.after.match(/^\n+/)?.[0].length||0)
    if(e.shiftKey&&e.key.startsWith('Arrow')){
@@ -120,18 +160,6 @@ function openBlock(el,offset,focus=true,span=null){
     return
    }
   }
-  if(e.shiftKey)return
-  if(box.selectionStart!==box.selectionEnd)return
-  const prev=box.selectionStart===0&&['ArrowLeft','ArrowUp'].includes(e.key)
-  const next=box.selectionEnd===box.value.length&&['ArrowRight','ArrowDown'].includes(e.key)
-  if(!prev&&!next)return
-  // Let WebKit keep the selection and undo stack at document boundaries.
-  if((prev&&!active.before.trim())||(next&&!active.after.trim()))return
-  const pos=active.before.length
-  e.preventDefault();finishBlock(false)
-  const all=[...paper.querySelectorAll(':scope > [data-from]')]
-  const target=prev?all.filter(t=>+t.dataset.from<pos).at(-1):all.find(t=>+t.dataset.from>pos)
-  openBlock(target||all.find(t=>+t.dataset.from===pos),target?(prev?Infinity:0):(prev?0:Infinity))
  }
  resize(current,true)
  if(focus)box.focus({preventScroll:true})
@@ -154,15 +182,34 @@ function sourceStart(el){
  const below=active && !active.span && (el.compareDocumentPosition(active.mirror||active.box)&Node.DOCUMENT_POSITION_PRECEDING)
  return +el.dataset.from+(below?draft.length-active.originalLength:0)
 }
+function liveOffset(el){
+ if(!active?.cell)return 0
+ const editor=active.mirror||active.box
+ const table=active.cell.closest('table')
+ if(!table?.contains(el))return 0
+ const follows=el.compareDocumentPosition(editor)&Node.DOCUMENT_POSITION_PRECEDING
+ return el===table||follows?draft.length-active.originalLength:0
+}
 function textRuns(el){
- const start=sourceStart(el),end=start+(+el.dataset.to-Number(el.dataset.from))
+ const start=sourceStart(el),end=start+(+el.dataset.to-Number(el.dataset.from))+liveOffset(el)
  const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT)
  const runs=[]
- let pos=start
+ let pos=start,cell=null
  for(let n=walker.nextNode();n;n=walker.nextNode()){
+  if(n.parentElement.closest('.formula-preview'))continue
+  const tex=n.parentElement.closest('[data-tex-end]')
+  if(tex){
+   pos=Math.max(pos,start+Number(tex.dataset.texEnd)+liveOffset(tex))
+   continue
+  }
   // markdown-it emits formatting newlines between tags, e.g. <ol>\n<li>.
   // Consuming one as a source newline skips the entire first line of a list.
   if(n.parentElement.closest('.katex')||!n.length||(n.data.includes('\n')&&!n.data.trim()))continue
+  const field=n.parentElement.closest('[data-cell-start]')
+  if(field&&cell!==field){
+   cell=field
+   pos=Math.max(pos,start+Number(cell.dataset.cellStart)+liveOffset(cell))
+  }
   // After <br> the DOM has a newline but omits list indentation.
   // Align the visible text and keep offsets relative to the full DOM node.
   const skip=n.previousSibling?.nodeName==='BR'&&n.data.startsWith('\n')?1:0
@@ -183,12 +230,16 @@ function sourcePoint(node,offset,includeSyntax=false,edge='end'){
   for(let n=after;n;n=n.nextSibling)if(n.dataset?.from!==undefined)return sourceStart(n)
   return draft.length
  }
- if(active?.mirror?.contains(node)){
-  return active.before.length+(node===active.mirror&&offset?active.box.value.length:offset)
+ if(active?.mirror?.contains(node)&&!active.mirror.hasAttribute('data-from')){
+  return fieldStart()+(node===active.mirror&&offset?active.box.value.length:offset)
  }
  const el=(node.nodeType===3?node.parentElement:node).closest('[data-from]')
  if(!el||!paper.contains(el))return null
- const start=sourceStart(el),end=start+(+el.dataset.to-Number(el.dataset.from))
+ const start=sourceStart(el),end=start+(+el.dataset.to-Number(el.dataset.from))+liveOffset(el)
+ const tex=(node.nodeType===3?node.parentElement:node).closest('[data-tex-start]')
+ if(tex){
+  return start+liveOffset(tex)+Number(edge==='start'?tex.dataset.texStart:tex.dataset.texEnd)
+ }
  // A display equation is one selectable unit, including both delimiters.
  // KaTeX glyphs (especially fractions) are not in TeX source order.
  if(el.matches('.katex-display')){
@@ -198,19 +249,24 @@ function sourcePoint(node,offset,includeSyntax=false,edge='end'){
  const run=runs.find(r=>r.node===node)
  if(run){
   if(includeSyntax&&!offset){
-   if(run===runs[0])return start
+   const first=el.querySelector('[data-tex-start]')
+   if(run===runs[0]&&(!first||Number(first.dataset.texStart)+start>=run.from))return start
    const item=node.parentElement.closest('li[data-marker]')
-   if(item&&runs.find(r=>item.contains(r.node))===run)return start+Number(item.dataset.marker)
+   const math=item?.querySelector('[data-tex-start]')
+   if(item&&(!math||Number(math.dataset.texStart)+start>=run.from)&&runs.find(r=>item.contains(r.node))===run)return start+Number(item.dataset.marker)
   }
-  if(includeSyntax&&run===runs.at(-1)&&offset===node.length)return end
+  if(includeSyntax&&run===runs.at(-1)&&offset===node.length){
+   const math=Array.from(el.querySelectorAll('[data-tex-end]')).at(-1)
+   if(!math||Number(math.dataset.texEnd)+start<=run.to)return end
+  }
   return run.from+offset
  }
  const next=runs.find(r=>node.compareDocumentPosition(r.node)&Node.DOCUMENT_POSITION_FOLLOWING)
  return next?.from??(offset?end:start)
 }
 function anchorOffset(){
- const {box,before}=active
- return before.length+(box.selectionDirection==='backward'?box.selectionEnd:box.selectionStart)
+ const {box}=active
+ return fieldStart()+(box.selectionDirection==='backward'?box.selectionEnd:box.selectionStart)
 }
 // WebKit's custom highlights paint text, but skip generated list markers.
 const markedItems=new Set()
@@ -248,7 +304,7 @@ function paintRange(from,to,blocks){
  if(!CSS.highlights)return
  const selected=Array.from(blocks).filter(el=>{
   const start=sourceStart(el)
-  return start<to && start+(+el.dataset.to-Number(el.dataset.from))>from
+  return start<to && start+(+el.dataset.to-Number(el.dataset.from))+liveOffset(el)>from
  })
  if(!selected.length){clearHighlight();return}
  // Give WebKit a single contiguous range, with text-node endpoints.
@@ -257,11 +313,13 @@ function paintRange(from,to,blocks){
  const markerAt=(block,pos)=>block.querySelector('li[data-marker="'+(pos-sourceStart(block))+'"]')
  const a=textRuns(first).find(run=>run.from<=from&&from<=run.to)
  const b=textRuns(last).find(run=>run.from<=to&&to<=run.to)
+ const startMath=first.querySelector('[data-tex-start="'+(from-sourceStart(first))+'"]')
+ const endMath=last.querySelector('[data-tex-end="'+(to-sourceStart(last))+'"]')
  if(a)range.setStart(a.node,from-a.from)
- else range.setStartBefore(markerAt(first,from)||first)
+ else range.setStartBefore(markerAt(first,from)||startMath||first)
  if(b)range.setEnd(b.node,to-b.from)
  else if(markerAt(last,to))range.setEndBefore(markerAt(last,to))
- else range.setEndAfter(last)
+ else range.setEndAfter(endMath||last)
  clearMarkers()
  for(const block of selected){
   const start=sourceStart(block)
@@ -287,14 +345,15 @@ function revealRange(){
  for(const el of span.blocks)el.remove()
  resize(current,true)
 }
-function setRange(anchor,head){
+function setRange(anchor,head,preserve=false){
  if(composing||!current)return
  const from=Math.min(anchor,head),to=Math.max(anchor,head)
  const dir=head<anchor?'backward':'forward'
- if(active && from>=active.before.length && to<=draft.length-active.after.length){
-  const {box,before}=active
+ if(active && (!preserve||active.span) && from>=fieldStart() && to<=draft.length-active.after.length){
+  const {box}=active
+  const base=fieldStart()
   box.focus({preventScroll:true})
-  box.setSelectionRange(from-before.length,to-before.length,dir)
+  box.setSelectionRange(from-base,to-base,dir)
   if(active.span)paintRange(from,to,active.span.blocks)
   return
  }
@@ -304,7 +363,7 @@ function setRange(anchor,head){
  if(!blocks.length)return
  const start=Math.min(from,+blocks[0].dataset.from)
  const end=Math.max(to,+blocks.at(-1).dataset.to)
- if(blocks.length===1 && !blocks[0].matches('.katex-display') && start===+blocks[0].dataset.from && end===+blocks[0].dataset.to){
+ if(!preserve && blocks.length===1 && !blocks[0].matches('.katex-display') && start===+blocks[0].dataset.from && end===+blocks[0].dataset.to){
   openBlock(blocks[0],from-start)
  }else{
   openBlock(null,from-start,true,{start,end,blocks})
@@ -364,6 +423,21 @@ let extending=null,selectedOnRelease=false,equationPress=null
 // starting outside it, expose the same raw text as a selectable DOM node.
 function mirrorEditor(){
  const {box}=active
+ // While dragging across a live paragraph, show the same list indentation,
+ // line breaks and emphasis as the selection will have after mouse-up.
+ if(!active.cell&&!active.preview){
+  const fragment=document.createElement('template')
+  fragment.innerHTML=renderBlocks(box.value)
+  const block=fragment.content.firstElementChild
+  if(block&&block.dataset.from==='0'&&Number(block.dataset.to)===box.value.length){
+   block.dataset.from=fieldStart()
+   block.dataset.to=fieldStart()+box.value.length
+   active.mirror=block
+   box.replaceWith(block)
+   if(block.querySelector('.katex'))fitTypography(block)
+   return
+  }
+ }
  const mirror=document.createElement('div')
  mirror.className=box.className
  mirror.style.cssText=box.style.cssText
@@ -382,7 +456,7 @@ window.addEventListener('blur',()=>{
 })
 function endDrag(anchor,head){
  selectedOnRelease=true
- setRange(anchor,head)
+ setRange(anchor,head,true)
 }
 function pointerOffset(e,anchor){
  const formula=e.target.closest('.katex-display[data-from]')
@@ -479,9 +553,10 @@ document.addEventListener('mouseup',e=>{
   if(drag.head!==null){
    // If dragging over an existing selection, the first mousemove can
    // still report its old caret. Trust the far edge selected on release.
-   const {box,before}=active
+   const {box}=active
+   const start=fieldStart()
    const anchor=box.selectionStart===box.selectionEnd?drag.anchor:
-    before.length+(drag.head<=before.length?box.selectionEnd:box.selectionStart)
+    start+(drag.head<=start?box.selectionEnd:box.selectionStart)
    endDrag(anchor,drag.head)
   }
   // A drag released in the paper margin can fire a click on <main>.
@@ -510,8 +585,39 @@ paper.addEventListener('click',e=>{
  if(!node){if(active)finishBlock();else beginInline(current,17,0,0);return}
  const r=document.caretRangeFromPoint?.(e.clientX,e.clientY)
  const at=sourceStart(node)
- const pos=r&&node.contains(r.startContainer)?sourcePoint(r.startContainer,r.startOffset):null
- const offset=pos===null?undefined:pos-at
+ const cell=node.matches('table')&&e.target.closest('[data-cell-start]')
+ const tex=e.target.closest('[data-tex-start]')
+ let offset
+ if(tex||node.matches('.katex-display')){
+  const start=tex?Number(tex.dataset.texStart):0
+  const end=tex?Number(tex.dataset.texEnd):+node.dataset.to-Number(node.dataset.from)
+  const base=at+liveOffset(tex||node)
+  const raw=draft.slice(base+start,base+end)
+  // Type into the expression on the first keystroke, before the closing
+  // delimiter even for a multiline display or an escaped bracket pair.
+  const close=/(?:\${1,2}|\\{1,2}[\u200b\u2060\ufeff]*[\])])\s*$/.exec(raw)
+  offset=start+raw.slice(0,close?.index).trimEnd().length
+ }else if(r&&node.contains(r.startContainer)){
+  const pos=sourcePoint(r.startContainer,r.startOffset)
+  if(pos!==null)offset=pos-at
+ }
+ if(cell){
+  const row=cell.parentElement.rowIndex,col=cell.cellIndex
+  const delta=liveOffset(cell)
+  const base=Number(cell.dataset.cellStart)
+  offset=offset===undefined?Infinity:Math.max(0,offset-base-(tex?0:delta))
+  if(active){
+   const top=node.getBoundingClientRect().top
+   finishBlock(false)
+   const fresh=paper.querySelector('table[data-from="'+at+'"]')
+   const dest=fresh?.rows[row]?.cells[col]
+   if(!dest){sendEdit('done',draft);return}
+   openBlock(fresh,offset,true,null,dest,!!tex)
+   viewport.scrollTop+=fresh.getBoundingClientRect().top-top
+  }else openBlock(node,offset,true,null,cell,!!tex)
+  ensureCaretVisible()
+  return
+ }
  let target=node
  if(active){
   const top=node.getBoundingClientRect().top
@@ -520,7 +626,7 @@ paper.addEventListener('click',e=>{
   target=nodes.find(n=>+n.dataset.from===at)||nodes.find(n=>+n.dataset.from<=at&&+n.dataset.to>=at)
   if(target)viewport.scrollTop+=target.getBoundingClientRect().top-top
  }
- openBlock(target,offset)
+ openBlock(target,offset,true,null,null,!!tex)
 })
 viewport.addEventListener('click',e=>{if(e.target===viewport&&active&&!selectedOnRelease)finishBlock()})
 
@@ -551,12 +657,10 @@ function formatMarkdown(command){
  const direction=box.selectionDirection
  box.focus({preventScroll:true})
 
- // Go through WebKit's editing command so a format change is undoable.
+ // Format each replacement as a single document-history command.
  function replace(from,to,text,a,b){
-  box.setSelectionRange(from,to)
-  if(!document.execCommand('insertText',false,text)){
-   box.setRangeText(text,from,to,'end')
-  }
+  if(typeof rememberEdit==='function')rememberEdit()
+  box.setRangeText(text,from,to,'end')
   box.setSelectionRange(from+a,from+b,direction)
   flushInput()
   return true
